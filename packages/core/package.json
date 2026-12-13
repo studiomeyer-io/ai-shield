@@ -1,6 +1,6 @@
 {
   "name": "ai-shield-core",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "type": "module",
   "description": "LLM Security SDK — Prompt Injection Detection, PII Protection, Cost Control, Audit",
   "main": "dist/index.js",
@@ -32,5 +32,10 @@
     "@types/pg": "^8.23.1",
     "pg": "^8.23.1"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/studiomeyer-io/ai-shield.git",
+    "directory": "packages/core"
+  }
 }

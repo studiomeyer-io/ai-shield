@@ -42,6 +42,27 @@ export interface Violation {
   threshold: number;
   message: string;
   detail?: string;
+  ruleId?: string;
+  severity?: InjectionSeverity;
+  start?: number;
+  end?: number;
+}
+
+export type InjectionSeverity = "low" | "medium" | "high";
+
+/** UTF-16 offsets into the original input, with an exclusive end. */
+export interface InjectionMatch extends Violation {
+  ruleId: string;
+  severity: InjectionSeverity;
+  start: number;
+  end: number;
+}
+
+export interface InjectionAssessment {
+  severity: InjectionSeverity | null;
+  score: number;
+  ruleIds: string[];
+  violations: InjectionMatch[];
 }
 
 export interface ScanResult {
@@ -56,7 +77,9 @@ export interface ScanResult {
   };
 }
 
-export interface ScannerResult {
+export interface ScannerResult extends Partial<
+  Omit<InjectionAssessment, "violations">
+> {
   decision: ScanDecision;
   violations: Violation[];
   sanitized?: string;
@@ -369,6 +392,7 @@ export interface InjectionConfig {
   action?: "block" | "warn" | "flag";
   threshold?: number;
   customPatterns?: RegExp[];
+  disabledRuleIds?: readonly string[];
 }
 
 export interface PIIConfig {

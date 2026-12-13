@@ -1,6 +1,6 @@
 {
   "name": "ai-shield-ai-sdk",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "license": "MIT",
   "description": "AI Shield middleware for the Vercel AI SDK — input/output scanning via wrapLanguageModel",
   "author": "StudioMeyer <hello@studiomeyer.io>",
@@ -44,7 +44,7 @@
     "ai": ">=7.0.0 <8.0.0"
   },
   "dependencies": {
-    "ai-shield-core": "0.5.2",
+    "ai-shield-core": "0.6.0",
     "@types/json-schema": "^7.0.15"
   },
   "devDependencies": {

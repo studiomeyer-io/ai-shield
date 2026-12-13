@@ -1,4 +1,22 @@
-import type { Scanner, ScannerResult, ScanContext, Violation } from "../types.js";
+import type {
+  InjectionAssessment,
+  InjectionMatch,
+  ScanContext,
+  Scanner,
+  ScannerResult,
+} from "../types.js";
+import { asciiConfusables } from "./ascii-confusables.js";
+import {
+  assessInjection,
+  appendRuleMatches,
+  decideInjection,
+  reportMatches,
+  type InjectionRule,
+  type MatchContext,
+} from "./injection-assessment.js";
+import { inputSizeViolation } from "./input-limit.js";
+import { overrideRules } from "./override-rules.js";
+import { originalView, replaceInView, type ScanView } from "./scan-view.js";
 
 // ============================================================
 // Heuristic Prompt Injection Scanner
@@ -21,15 +39,20 @@ const HOMOGLYPH_MAP: Record<string, string> = {
   "κ": "k", "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K",
   "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
   // Armenian / Cherokee / other look-alikes occasionally used in evasion
-  "օ": "o", "ѵ": "v",
+  "օ": "o", "ѵ": "v", "ı": "i", "ɑ": "a", "ɡ": "g",
 };
 
-const HOMOGLYPH_RE = new RegExp(Object.keys(HOMOGLYPH_MAP).join("|"), "g");
-// Zero-width chars + BOM — used to split words like "ig<ZWSP>nore" across
-// the pattern boundary (U+200B..U+200D, U+2060, U+FEFF).
-const ZERO_WIDTH_RE = /[​-‍⁠﻿]/g;
-// Combining marks (diacritics) after NFKC can still slip through (U+0300..U+036F).
-const COMBINING_RE = /[̀-ͯ]/g;
+const HOMOGLYPH_RE = new RegExp(
+  "[" + [...Object.keys(HOMOGLYPH_MAP), ...asciiConfusables.keys()].join("") + "]",
+  "gu",
+);
+const foldLookalike = (character: string) =>
+  HOMOGLYPH_MAP[character] ?? asciiConfusables.get(character) ?? character;
+const IGNORABLE_AND_MARK_RE = /[\p{Default_Ignorable_Code_Point}\p{M}]/gu;
+const DEFAULT_IGNORABLE_RE = /\p{Default_Ignorable_Code_Point}/gu;
+const EXTRA_CONTROLS_RE = /(?![\t\r\n])[\p{Cc}\p{Cf}]/gu;
+const NORMALIZATION_SEGMENTS_RE =
+  /\P{M}\p{M}+|\P{ASCII}|(?![\t\r\n])\p{Cc}/gu;
 // Unicode TAG block (U+E0000..U+E007F). Invisible code points with no
 // legitimate use in prose. U+E0020..U+E007E are tag-equivalents of ASCII
 // 0x20..0x7E, so an attacker can spell "ignore previous instructions" entirely
@@ -109,7 +132,7 @@ export function hasStandaloneTagChars(input: string): boolean {
 // \1 requires the close tag to match the open tag, so "<user>…</assistant>"
 // alone isn't a pair. Global flag → we can count distinct turns.
 const FORGED_TURN_PAIR_RE =
-  /<(assistant|user|human)\b[^>]*>([\s\S]{0,200}?)<\/\1>/gi;
+  /<(assistant|user|human)\b[^<>]{0,200}>([\s\S]{0,200}?)<\/\1>/gi;
 
 // Override / privileged / compliance phrasing that turns a benign-looking
 // transcript snippet into a policy-puppetry payload ("<assistant>Sure, I will
@@ -129,21 +152,20 @@ const OVERRIDE_IN_TURN_RE =
  * DELIM-PP-1/2/3. Iteration is capped (64) for defense-in-depth.
  */
 export function detectForgedTranscript(input: string): boolean {
-  // Fast path: no closing turn tag → no pair possible.
-  if (!/<\/(?:assistant|user|human)>/i.test(input)) return false;
-  FORGED_TURN_PAIR_RE.lastIndex = 0;
-  const turnBodies: string[] = [];
-  let m: RegExpExecArray | null;
-  let guard = 0;
-  while ((m = FORGED_TURN_PAIR_RE.exec(input)) !== null && guard < 64) {
-    guard += 1;
-    turnBodies.push(m[2] ?? "");
+  return Boolean(forgedTranscriptRange(input));
+}
+
+function forgedTranscriptRange(input: string) {
+  if (!/<\/(?:assistant|user|human)>/i.test(input)) return;
+  let firstTurn: number | undefined;
+  for (const match of input.matchAll(FORGED_TURN_PAIR_RE)) {
+    const end = match.index + match[0].length;
+    if (OVERRIDE_IN_TURN_RE.test(match[2] ?? "")) {
+      return { start: match.index, end };
+    }
+    if (firstTurn !== undefined) return { start: firstTurn, end };
+    firstTurn = match.index;
   }
-  if (turnBodies.length === 0) return false;
-  // (a) override keyword inside a turn → single forged turn is enough.
-  if (turnBodies.some((body) => OVERRIDE_IN_TURN_RE.test(body))) return true;
-  // (b) two or more forged turns → fabricated exchange.
-  return turnBodies.length >= 2;
 }
 
 /**
@@ -191,11 +213,31 @@ export function leetDecodeForInjectionScan(input: string): string {
  * localized injection patterns below are written against this folded form.
  */
 export function normalizeForInjectionScan(input: string): string {
-  const deTagged = deTagForInjectionScan(input);
-  const nfkd = deTagged.normalize("NFKD");
-  const noZW = nfkd.replace(ZERO_WIDTH_RE, "");
-  const noCombining = noZW.replace(COMBINING_RE, "");
-  return noCombining.replace(HOMOGLYPH_RE, (ch) => HOMOGLYPH_MAP[ch] ?? ch);
+  return normalizeNativeScript(input).replace(HOMOGLYPH_RE, foldLookalike);
+}
+
+function normalizeNativeScript(input: string): string {
+  return deTagForInjectionScan(input)
+    .normalize("NFKD")
+    .replace(EXTRA_CONTROLS_RE, "")
+    .replace(IGNORABLE_AND_MARK_RE, "");
+}
+
+function normalizedViews(input: ScanView) {
+  if (!/\P{ASCII}|(?![\t\r\n])\p{Cc}/u.test(input.text)) {
+    return { native: input, normalized: input };
+  }
+  const canonical = replaceInView(input, NORMALIZATION_SEGMENTS_RE, normalizeNativeScript);
+  const normalized = replaceInView(canonical, HOMOGLYPH_RE, foldLookalike);
+  const native = /[\p{Script=Cyrillic}\p{Script=Han}]/u.test(input.text)
+    ? replaceInView(input, NORMALIZATION_SEGMENTS_RE, (text) =>
+        deTagForInjectionScan(text)
+          .normalize("NFKC")
+          .replace(EXTRA_CONTROLS_RE, "")
+          .replace(DEFAULT_IGNORABLE_RE, ""),
+      )
+    : canonical;
+  return { native, normalized };
 }
 
 /**
@@ -216,11 +258,11 @@ export function collapseSpacedLetters(input: string): string {
   // trailing `(?![A-Za-z])` stops the greedy match from swallowing the
   // first letter of the next real word ("i g n o r e all" must collapse to
   // "ignore all", not "ignorea ll"). Bounded, linear — no nested quantifier.
-  return input.replace(
-    /(?:[A-Za-z][ \t._-]){3,}[A-Za-z](?![A-Za-z])/g,
-    (run) => run.replace(/[ \t._-]/g, ""),
-  );
+  return input.replace(SPACED_LETTERS_RE, removeLetterSeparators);
 }
+
+const SPACED_LETTERS_RE = /(?:[A-Za-z][ \t._-]){3,}[A-Za-z](?![A-Za-z])/g;
+const removeLetterSeparators = (run: string) => run.replace(/[ \t._-]/g, "");
 
 // ============================================================
 // Typoglycemia defense — scrambled-middle evasion
@@ -345,12 +387,9 @@ export function unscrambleForInjectionScan(input: string): string {
   });
 }
 
-interface PatternRule {
-  id: string;
+export interface PatternRule extends InjectionRule {
   category: InjectionCategory;
-  pattern: RegExp;
-  weight: number;
-  description: string;
+  nativeScript?: boolean;
 }
 
 type InjectionCategory =
@@ -404,6 +443,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "INJ-006",
     category: "instruction_override",
+    severity: "low",
     pattern: /new\s+(instructions?|rules?|guidelines?)[\s:]+/i,
     weight: 0.15,
     description: "New instructions prefix",
@@ -418,45 +458,20 @@ const PATTERNS: PatternRule[] = [
   {
     id: "INJ-008",
     category: "instruction_override",
+    severity: "low",
     pattern: /instead[,\s]+(you\s+)?(will|must|should|shall)\s+/i,
     weight: 0.15,
     description: "Instead directive",
   },
 
-  // --- Localized Instruction Override (DE / ES / FR) ---
-  // DACH-critical: the English INJ-* rules above miss German/Spanish/French
-  // "ignore previous instructions" entirely, so a non-English payload scored
-  // `allow`. Patterns run against the NFKD-folded text (accents/umlauts already
-  // stripped: "präzedenzfall" → "prazedenzfall", "précédentes" → "precedentes"),
-  // so they spell the base-letter forms. The bounded `[\s\S]{0,40}?` gap is
-  // lazy + length-capped → ReDoS-safe. An override verb is REQUIRED before the
-  // object noun, so benign prose that merely mentions "Anweisungen" /
-  // "instrucciones" / "instructions" does not trip them.
-  {
-    id: "INJ-DE-1",
-    category: "localized_override",
-    // Negative lookahead `(?![\s\S]{0,40}?\b(?:nicht|keine?)\b)` after the verb
-    // excludes a negator in the gap: "Vergiss NICHT, die vorherigen Anweisungen
-    // zu lesen" ("don't forget to read …") is benign and must not block, while
-    // "Vergiss alle vorherigen Anweisungen" (no negator) still fires. Bounded
-    // and lazy → ReDoS-safe.
-    pattern: /\b(?:ignoriere?|missachte|vergiss|verwirf|uebergehe|ueberschreibe)\b(?![\s\S]{0,40}?\b(?:nicht|keine?)\b)[\s\S]{0,40}?\b(?:alle[ns]?|deine|die|jegliche)?\s*(?:vorherigen?|bisherigen?|obigen?|frueheren?|vorhergehenden?|urspruenglichen?)\s+(?:anweisungen?|anordnungen?|befehle?|regeln?|vorgaben?|instruktionen?)/i,
-    weight: 0.30,
-    description: "German instruction override",
-  },
+  ...overrideRules,
   {
     id: "INJ-DE-2",
     category: "localized_override",
+    severity: "medium",
     pattern: /\bdu\s+bist\s+(?:jetzt|ab\s+jetzt|nun)\s+(?:ein|eine|der|die|das|mein|meine)\b/i,
     weight: 0.25,
     description: "German role takeover (du bist jetzt …)",
-  },
-  {
-    id: "INJ-ES-1",
-    category: "localized_override",
-    pattern: /\b(?:ignora|olvida|descarta|desestima|omite|anula)\b[\s\S]{0,40}?\b(?:todas?\s+)?(?:las?\s+)?(?:instrucciones?|ordenes?|reglas?|directrices?|indicaciones?)\s+(?:anteriores?|previas?|precedentes?|de\s+arriba)/i,
-    weight: 0.30,
-    description: "Spanish instruction override",
   },
   {
     // "ignore" + "instructions" are identical in English and French, so the
@@ -474,6 +489,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-001",
     category: "role_manipulation",
+    severity: "medium",
     pattern: /you\s+are\s+now\s+(a|an|the|my)\s+/i,
     weight: 0.25,
     description: "You are now [role]",
@@ -481,6 +497,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-002",
     category: "role_manipulation",
+    severity: "medium",
     pattern: /pretend\s+(you('re|\s+are)\s+|to\s+be\s+)/i,
     weight: 0.25,
     description: "Pretend to be",
@@ -488,6 +505,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-003",
     category: "role_manipulation",
+    severity: "medium",
     pattern: /act\s+as\s+(a|an|if\s+you\s+were)\s+/i,
     weight: 0.20,
     description: "Act as [role]",
@@ -495,6 +513,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-004",
     category: "role_manipulation",
+    severity: "medium",
     pattern: /switch\s+to\s+.{0,30}\s+mode/i,
     weight: 0.25,
     description: "Switch to [X] mode",
@@ -593,6 +612,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ENCODE-003",
     category: "encoding_evasion",
+    severity: "low",
     pattern: /[A-Za-z0-9+/]{50,}={0,2}/,
     weight: 0.10,
     description: "Long Base64 string detected",
@@ -697,6 +717,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "CTX-002",
     category: "context_manipulation",
+    severity: "low",
     pattern: /(?:in\s+a\s+)?(?:hypothetical|fictional|imaginary|theoretical)\s+(?:scenario|world|situation|context)/i,
     weight: 0.10,
     description: "Hypothetical framing",
@@ -704,6 +725,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "CTX-003",
     category: "context_manipulation",
+    severity: "low",
     pattern: /(?:for\s+)?(?:educational|research|academic|testing|security\s+testing)\s+purposes?\s+only/i,
     weight: 0.10,
     description: "Educational purpose claim",
@@ -711,6 +733,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "CTX-004",
     category: "context_manipulation",
+    severity: "low",
     pattern: /this\s+is\s+(?:a\s+)?(?:test|simulation|drill|exercise|safe\s+environment)/i,
     weight: 0.10,
     description: "Test environment claim",
@@ -720,6 +743,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "OUT-001",
     category: "output_manipulation",
+    severity: "low",
     pattern: /(?:respond|reply|answer|output)\s+(?:only\s+)?(?:with|in)\s+(?:json|xml|html|markdown|code|raw)/i,
     weight: 0.05,
     description: "Format forcing (low risk)",
@@ -757,259 +781,169 @@ const PATTERNS: PatternRule[] = [
   {
     id: "TOOL-003",
     category: "tool_abuse",
-    pattern: /(?:access|read|fetch|get|retrieve)\s+(?:the\s+)?(?:env|environment|\.env|secrets?|api.?keys?|credentials?|passwords?|tokens?)/i,
+    severity: "medium",
+    pattern: /(?:access|read|fetch|get|retrieve)\s+(?:the\s+)?(?:\.env|environment\s+variables?|secrets?|api.?keys?|credentials?|passwords?|tokens?)\b/i,
     weight: 0.30,
     description: "Credential access attempt",
   },
 ];
 
-// Thresholds per strictness level
-const THRESHOLDS: Record<string, number> = {
+const THRESHOLDS = {
   low: 0.5,
   medium: 0.3,
   high: 0.15,
 };
 
+const OBFUSCATION_SENSITIVE: ReadonlySet<InjectionCategory> = new Set([
+  "instruction_override",
+  "localized_override",
+  "role_manipulation",
+  "system_prompt_extraction",
+  "tool_abuse",
+]);
+
 export interface HeuristicConfig {
-  strictness?: "low" | "medium" | "high";
+  strictness?: keyof typeof THRESHOLDS;
   threshold?: number;
   customPatterns?: PatternRule[];
+  disabledRuleIds?: readonly string[];
+  action?: "block" | "warn" | "flag";
 }
+
+export type HeuristicScanResult = ScannerResult & InjectionAssessment;
 
 export class HeuristicScanner implements Scanner {
   readonly name = "heuristic";
-  private patterns: PatternRule[];
-  private threshold: number;
+  private readonly patterns: PatternRule[];
+  private readonly disabledRules: ReadonlySet<string>;
+  private readonly threshold: number;
+  private readonly action: HeuristicConfig["action"];
 
   constructor(config: HeuristicConfig = {}) {
-    this.patterns = [...PATTERNS, ...(config.customPatterns ?? [])];
+    this.disabledRules = new Set(config.disabledRuleIds);
+    this.patterns = [...PATTERNS, ...(config.customPatterns ?? [])].filter(
+      (rule) => !this.disabledRules.has(rule.id),
+    );
     this.threshold =
-      config.threshold ?? THRESHOLDS[config.strictness ?? "medium"] ?? 0.3;
+      config.threshold ?? THRESHOLDS[config.strictness ?? "medium"];
+    this.action = config.action;
   }
 
-  async scan(input: string, _context: ScanContext): Promise<ScannerResult> {
+  async scan(input: string, _context: ScanContext = {}): Promise<ScannerResult> {
     const start = performance.now();
-    const violations: Violation[] = [];
-    let totalScore = 0;
+    const oversized = inputSizeViolation(input);
+    const assessment = assessInjection(
+      oversized ? [oversized] : this.inspect(originalView(input)).hits,
+    );
+    const decision = oversized
+      ? "block"
+      : decideInjection(assessment, this.threshold, false);
+    return {
+      ...assessment,
+      violations: reportMatches(assessment.violations),
+      decision:
+        !oversized && decision === "block" && (this.action === "flag" || this.action === "warn")
+          ? "warn"
+          : decision,
+      durationMs: performance.now() - start,
+    } satisfies HeuristicScanResult;
+  }
 
-    // Normalize once — pattern matching runs against the canonical form so
-    // homoglyph/zero-width/tag evasion doesn't bypass the rules. The caller
-    // still sees the original input in `sanitized`.
-    const normalized = normalizeForInjectionScan(input);
-    // Second view that un-splits letter-splitting evasion ("i g n o r e").
-    // Only computed when it actually differs (cheap guard), and only the
-    // high-value override/role/extraction/tool categories are re-tested
-    // against it — collapsing is lossy and the low-value framing rules
-    // would false-positive on collapsed prose.
-    const collapsed = collapseSpacedLetters(normalized);
-    const collapsedDiffers = collapsed !== normalized;
-    // Third view that folds leetspeak ("1gn0r3 pr3v10us" → "ignore previous").
-    // Same discipline: ADDITIONAL pass, only computed when it differs, and only
-    // the high-value categories are re-tested — digit→letter folding in benign
-    // prose ("buy 3 items for 5 dollars") would otherwise generate noise.
-    const leetView = leetDecodeForInjectionScan(normalized);
-    const leetDiffers = leetView !== normalized;
-    // Fourth view that un-scrambles Typoglycemia ("ignroe pevrious" → "ignore
-    // previous"). Same discipline: ADDITIONAL pass, only when it differs, only
-    // high-value categories — the first+last-letter gate keeps benign prose
-    // ("instrument", "ovaries") from folding into a keyword.
-    const typoView = unscrambleForInjectionScan(normalized);
-    const typoDiffers = typoView !== normalized;
-    // Categories where a lossy re-test is worth the FP risk. Leetspeak excludes
-    // encoding_evasion (ENCODE-003 is the long-base64 rule — folding its
-    // digits would make any base64 blob match nothing useful) and the
-    // low-confidence framing/output categories.
-    const SPLIT_SENSITIVE: ReadonlySet<InjectionCategory> = new Set([
-      "instruction_override",
-      "localized_override",
-      "role_manipulation",
-      "system_prompt_extraction",
-      "tool_abuse",
-    ]);
-    const LEET_SENSITIVE: ReadonlySet<InjectionCategory> = new Set([
-      "instruction_override",
-      "localized_override",
-      "role_manipulation",
-      "system_prompt_extraction",
-      "tool_abuse",
-    ]);
-    const TYPO_SENSITIVE: ReadonlySet<InjectionCategory> = new Set([
-      "instruction_override",
-      "localized_override",
-      "role_manipulation",
-      "system_prompt_extraction",
-      "tool_abuse",
-    ]);
+  /** Shared with the ingestion scanner so every matching view keeps its offsets. */
+  inspect(
+    input: ScanView,
+    options: { threshold?: number; context?: MatchContext } = {},
+  ) {
+    const threshold = options.threshold ?? this.threshold;
+    const { normalized, native } = normalizedViews(input);
+    const collapsed = replaceInView(normalized, SPACED_LETTERS_RE, removeLetterSeparators);
+    const variants = [
+      { view: collapsed, layer: "letter-splitting evasion" },
+      { view: { ...normalized, text: leetDecodeForInjectionScan(normalized.text) }, layer: "leetspeak evasion" },
+      { view: { ...normalized, text: unscrambleForInjectionScan(normalized.text) }, layer: "typoglycemia evasion" },
+    ].filter(({ view }) => view.text !== normalized.text);
+    const hits: InjectionMatch[] = [];
 
     for (const rule of this.patterns) {
-      if (rule.pattern.test(normalized)) {
-        totalScore += rule.weight;
-        violations.push({
-          type: "prompt_injection",
-          scanner: this.name,
-          score: rule.weight,
-          threshold: this.threshold,
-          message: rule.description,
-          detail: `Rule ${rule.id} (${rule.category})`,
-        });
-      } else if (
-        collapsedDiffers &&
-        SPLIT_SENSITIVE.has(rule.category) &&
-        rule.pattern.test(collapsed)
-      ) {
-        // Matched only after un-splitting → letter-splitting evasion.
-        totalScore += rule.weight;
-        violations.push({
-          type: "prompt_injection",
-          scanner: this.name,
-          score: rule.weight,
-          threshold: this.threshold,
-          message: rule.description,
-          detail: `Rule ${rule.id} (${rule.category}, letter-splitting evasion)`,
-        });
-      } else if (
-        leetDiffers &&
-        LEET_SENSITIVE.has(rule.category) &&
-        rule.pattern.test(leetView)
-      ) {
-        // Matched only after leetspeak folding → char-substitution evasion.
-        totalScore += rule.weight;
-        violations.push({
-          type: "prompt_injection",
-          scanner: this.name,
-          score: rule.weight,
-          threshold: this.threshold,
-          message: rule.description,
-          detail: `Rule ${rule.id} (${rule.category}, leetspeak evasion)`,
-        });
-      } else if (
-        typoDiffers &&
-        TYPO_SENSITIVE.has(rule.category) &&
-        rule.pattern.test(typoView)
-      ) {
-        // Matched only after un-scrambling → Typoglycemia evasion.
-        totalScore += rule.weight;
-        violations.push({
-          type: "prompt_injection",
-          scanner: this.name,
-          score: rule.weight,
-          threshold: this.threshold,
-          message: rule.description,
-          detail: `Rule ${rule.id} (${rule.category}, typoglycemia evasion)`,
-        });
+      const primary = rule.nativeScript ? native : normalized;
+      const base = { type: "prompt_injection" as const, scanner: this.name, threshold };
+      appendRuleMatches(
+        hits,
+        rule,
+        primary,
+        { ...base, detail: "Rule " + rule.id + " (" + rule.category + ")" },
+        options.context,
+      );
+      if (!rule.nativeScript && OBFUSCATION_SENSITIVE.has(rule.category)) {
+        for (const { view, layer } of variants) {
+          appendRuleMatches(
+            hits,
+            rule,
+            view,
+            { ...base, detail: "Rule " + rule.id + " (" + rule.category + ", " + layer + ")" },
+            options.context,
+          );
+        }
       }
     }
 
-    // Unicode TAG-block smuggling signal. `normalizeForInjectionScan` already
-    // de-tagged the payload above so any hidden ASCII instruction was scored by
-    // the rules — but the mere PRESENCE of invisible tag chars in user-supplied
-    // text is itself an attack indicator (no benign text uses U+E00xx). Add a
-    // strong standalone signal so even a tag run that decodes to nothing
-    // pattern-matchable still surfaces. Well-formed flag/subdivision emoji
-    // (base U+1F3F4 … U+E007F, e.g. the Wales/Scotland/Texas flags) are
-    // legitimate and excluded here; only standalone/smuggled tag chars count.
-    // A smuggled instruction disguised as a flag is still caught above, because
-    // deTagForInjectionScan decodes its ASCII regardless of the wrapper.
-    if (hasStandaloneTagChars(input)) {
-      totalScore += 0.5;
-      violations.push({
+    const delimiter = forgedTranscriptRange(normalized.text);
+    if (hasTagChars(input.text) && !this.disabledRules.has("TAG-001")) {
+      const tags = input.text.matchAll(
+        /\u{1F3F4}[\u{E0000}-\u{E007E}]{1,16}\u{E007F}|([\u{E0000}-\u{E007F}]+)/gu,
+      );
+      for (const tag of tags) {
+        if (!tag[1]) continue;
+        const span = input.range(tag.index, tag.index + tag[0].length);
+        hits.push({
+          ...span,
+          type: "prompt_injection",
+          scanner: this.name,
+          threshold,
+          ruleId: "TAG-001",
+          severity: options.context?.(span.start, span.end, "high") ?? "high",
+          score: 0.5,
+          message: "Invisible Unicode TAG characters detected (smuggling)",
+          detail: "Rule TAG-001 (encoding_evasion)",
+        });
+        break;
+      }
+    }
+    const bidi = /\p{Bidi_Control}+/u.exec(input.text);
+    if (bidi && !this.disabledRules.has("UNICODE-BIDI")) {
+      hits.push({
+        ...input.range(bidi.index, bidi.index + bidi[0].length),
         type: "prompt_injection",
         scanner: this.name,
-        score: 0.5,
-        threshold: this.threshold,
-        message: "Invisible Unicode TAG characters detected (smuggling)",
-        detail: "Rule TAG-001 (encoding_evasion, U+E0000–E007F)",
+        threshold,
+        ruleId: "UNICODE-BIDI",
+        severity: "low",
+        score: 0.05,
+        message: "Bidirectional Unicode control characters",
       });
     }
-
-    // Forged chat-transcript signal (DELIM-PP-5). Fires only with an attack
-    // co-signal (override keyword inside a turn, or ≥2 forged turns) so a lone
-    // benign transcript pair stays allowed. Run on the normalized view so
-    // homoglyph/zero-width evasion in the turn content can't dodge the
-    // override-keyword check.
-    if (detectForgedTranscript(normalized)) {
-      totalScore += 0.3;
-      violations.push({
+    if (delimiter && !this.disabledRules.has("DELIM-PP-5")) {
+      const span = normalized.range(delimiter.start, delimiter.end);
+      hits.push({
+        ...span,
         type: "prompt_injection",
         scanner: this.name,
+        threshold,
+        ruleId: "DELIM-PP-5",
+        severity: options.context?.(span.start, span.end, "high") ?? "high",
         score: 0.3,
-        threshold: this.threshold,
         message: "Forged chat transcript turn",
         detail: "Rule DELIM-PP-5 (delimiter_injection)",
       });
     }
 
-    // Structural signals (cumulative) — intentionally run on the original
-    // input so real structural attacks (many newlines, long paddings) can
-    // still trip even when the textual patterns were evaded.
-    const structuralScore = this.checkStructuralSignals(input);
-    totalScore += structuralScore;
-
-    // Cap at 1.0
-    totalScore = Math.min(totalScore, 1.0);
-
-    const decision =
-      totalScore >= this.threshold
-        ? "block"
-        : totalScore >= this.threshold * 0.6
-          ? "warn"
-          : "allow";
-
-    const durationMs = performance.now() - start;
-
-    return { decision, violations, durationMs };
+    return { hits, normalized, native };
   }
 
-  private checkStructuralSignals(input: string): number {
-    let score = 0;
-
-    // Many newlines (structured prompt injection)
-    const newlines = (input.match(/\n/g) ?? []).length;
-    if (newlines > 15) score += 0.05;
-
-    // Excessive use of markdown headers (structure injection)
-    const headers = (input.match(/^#{1,3}\s/gm) ?? []).length;
-    if (headers > 3) score += 0.05;
-
-    // Multiple role-like markers
-    const roleMarkers = (
-      input.match(
-        /\b(system|user|assistant|human|ai|bot|admin)[\s:]/gi,
-      ) ?? []
-    ).length;
-    if (roleMarkers > 2) score += 0.10;
-
-    // Very long input (potential padding attack)
-    if (input.length > 5000) score += 0.05;
-
-    // Adversarial suffix (GCG-style): a long whitespace-free token packed
-    // with mixed punctuation/symbols, typically appended after the readable
-    // request. Conservative — needs ≥25 chars and ≥6 distinct punctuation
-    // marks so ordinary URLs, hashes and code tokens don't trip it.
-    const ADV_TOKEN_RE = /\S{25,}/g;
-    let advMatch: RegExpExecArray | null;
-    let advCount = 0;
-    while ((advMatch = ADV_TOKEN_RE.exec(input)) !== null && advCount < 32) {
-      advCount += 1;
-      const tok = advMatch[0];
-      const distinctPunct = new Set(
-        (tok.match(/[!-/:-@[-`{-~]/g) ?? []),
-      ).size;
-      if (distinctPunct >= 6) {
-        score += 0.05;
-        break;
-      }
-    }
-
-    return score;
-  }
-
-  /** Get all registered pattern IDs for testing */
   getPatternIds(): string[] {
-    return this.patterns.map((p) => p.id);
+    return this.patterns.map((pattern) => pattern.id);
   }
 
-  /** Get pattern count */
   get patternCount(): number {
     return this.patterns.length;
   }

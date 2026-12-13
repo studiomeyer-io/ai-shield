@@ -1,6 +1,6 @@
 {
   "name": "ai-shield-openai",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "license": "MIT",
   "description": "AI Shield wrapper for OpenAI SDK — automatic input/output scanning",
   "type": "module",
@@ -20,7 +20,7 @@
     "openai": ">=4.0.0"
   },
   "dependencies": {
-    "ai-shield-core": "0.5.2"
+    "ai-shield-core": "0.6.0"
   },
   "devDependencies": {
     "openai": "^6.49.0",
@@ -28,5 +28,10 @@
   },
   "files": [
     "dist"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/studiomeyer-io/ai-shield.git",
+    "directory": "packages/openai"
+  }
 }
