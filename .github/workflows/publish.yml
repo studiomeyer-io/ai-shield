@@ -143,6 +143,8 @@ jobs:
           digest-mismatch: error
 
       - name: Publish verified workspace archives
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.AI_SHIELD_NPM_PUBLISH_TOKEN }}
         run: |
           test "$(npm --version)" = "$NPM_VERSION"
           read -r -a packages <<< "$PUBLISH_PACKAGES"

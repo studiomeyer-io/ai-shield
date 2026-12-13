@@ -1337,7 +1337,7 @@ Minimal by design. Core has zero runtime dependencies. Optional peer deps for Re
 
 ### Publish a release
 
-The [Publish to npm](.github/workflows/publish.yml) workflow verifies the exact archives it publishes and publishes Core before the seven adapters. Run it from `main` after confirming the version and CI results. GitHub's `npm-release` environment must allow deployments exclusively from the `main` branch. In npm's settings for each package, configure the GitHub trusted publisher for `studiomeyer-io/ai-shield`, workflow `publish.yml`, environment `npm-release`, and both **Allow npm publish** and **Allow npm dist-tag**. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
+The [Publish to npm](.github/workflows/publish.yml) workflow verifies the exact archives it publishes and publishes Core before the seven adapters. Run it from `main` after confirming the version and CI results. GitHub's `npm-release` environment allows deployments exclusively from the `main` branch. The publish step accepts the existing npm release credential as the environment secret `AI_SHIELD_NPM_PUBLISH_TOKEN`. An optional package-level trusted publisher can use `studiomeyer-io/ai-shield`, `publish.yml`, `npm-release`, and both **Allow npm publish** and **Allow npm dist-tag**. Both methods generate GitHub Actions provenance. [npm provenance](https://docs.npmjs.com/generating-provenance-statements/)
 
 The workflow publishes to a version-specific candidate tag, verifies registry integrity and provenance metadata for all eight archives, then advances `latest`. On retry it reuses an existing release version only if its registry integrity matches the checked archive and its metadata includes provenance.
 
