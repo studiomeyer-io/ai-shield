@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   wrapContext,
   scanWrappedContext,
@@ -6,7 +6,23 @@ import {
   flattenViolations,
 } from "../../packages/core/src/context/wrap-context.js";
 import type { WrapContextInput } from "../../packages/core/src/context/wrap-context.js";
-import type { WrappedContext } from "../../packages/core/src/types.js";
+import { neutralizeIngestedText } from "../../packages/core/src/context/neutralize.js";
+import type {
+  IngestionSource,
+  WrappedContext,
+} from "../../packages/core/src/types.js";
+
+const { randomBytesMock } = vi.hoisted(() => ({
+  randomBytesMock: vi.fn<(size: number) => Buffer>(),
+}));
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const crypto = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...crypto,
+    randomBytes: randomBytesMock.mockImplementation(crypto.randomBytes),
+  };
+});
 
 // ============================================================
 // Adversarial payloads used across tests. Each one is constructed
@@ -314,26 +330,49 @@ describe("assemblePrompt() output formatting", () => {
     expect(out).not.toContain("UNTRUSTED_CONTENT");
   });
 
-  it("untrusted non-user segments get wrapped in <UNTRUSTED_CONTENT source=...> fences", () => {
+  it("uses the same boundary in both markers for an untrusted segment", () => {
     const ctx = wrapContext({
       retrieved: [{ content: "fenced rag body", label: "docs/X" }],
     });
     const out = assemblePrompt(ctx);
-    expect(out).toContain('<UNTRUSTED_CONTENT source="rag" label="docs/X">');
-    expect(out).toContain("fenced rag body");
-    expect(out).toContain("</UNTRUSTED_CONTENT>");
+    expect(out).toMatch(
+      /^<UNTRUSTED_CONTENT boundary="([0-9a-f]{32})" source="rag" label="docs\/X">\nfenced rag body\n<\/UNTRUSTED_CONTENT boundary="\1">$/,
+    );
   });
 
-  it("blocked segments wrapped in <BLOCKED_CONTENT source=...> fence by default", async () => {
+  it("shares a boundary across segments and generates a new one per assembly", () => {
+    const ctx = wrapContext({ retrieved: ["first", "second"] });
+    const first = Array.from(
+      assemblePrompt(ctx).matchAll(
+        /<\/?UNTRUSTED_CONTENT boundary="([0-9a-f]{32})"/g,
+      ),
+      (match) => match[1],
+    );
+    const second = assemblePrompt(ctx);
+
+    expect(first).toHaveLength(4);
+    expect(new Set(first).size).toBe(1);
+    expect(second).toMatch(/<UNTRUSTED_CONTENT boundary="[0-9a-f]{32}"/);
+    expect(second).not.toContain(`boundary="${first[0]}"`);
+  });
+
+  it("omits blocked segments by default and fences them with the explicit audit override", async () => {
     const ctx = wrapContext({
       retrieved: [{ content: ADVERSARIAL_RAG_HTML_COMMENT, label: "scrape/x" }],
     });
     await scanWrappedContext(ctx);
-    const out = assemblePrompt(ctx);
-    expect(out).toContain('<BLOCKED_CONTENT source="rag" label="scrape/x">');
-    expect(out).toContain("</BLOCKED_CONTENT>");
-    // The blocked body is still present (auditor visibility) in default mode.
-    expect(out).toContain(ADVERSARIAL_RAG_HTML_COMMENT);
+
+    expect(assemblePrompt(ctx)).toBe("");
+    const auditOutput = assemblePrompt(ctx, { strictMode: false });
+    expect(auditOutput).toMatch(
+      /^<BLOCKED_CONTENT boundary="([0-9a-f]{32})" source="rag" label="scrape\/x">\n[^\n]+\n<\/BLOCKED_CONTENT boundary="\1">$/,
+    );
+    expect(auditOutput).toContain(
+      ADVERSARIAL_RAG_HTML_COMMENT.replace("<!--", "&lt;!--").replace(
+        "-->",
+        "--&gt;",
+      ),
+    );
   });
 
   it("strictMode=true drops blocked segments entirely from the output", async () => {
@@ -348,6 +387,7 @@ describe("assemblePrompt() output formatting", () => {
     await scanWrappedContext(ctx);
     const out = assemblePrompt(ctx, { strictMode: true });
     expect(out).not.toContain(ADVERSARIAL_RAG_HTML_COMMENT);
+    expect(out).not.toContain("The Calvin cycle continues.");
     expect(out).not.toContain("BLOCKED_CONTENT");
     // The clean rag still made it through.
     expect(out).toContain(CLEAN_RAG_CHUNK);
@@ -356,9 +396,9 @@ describe("assemblePrompt() output formatting", () => {
     expect(out).toContain(CLEAN_USER);
   });
 
-  it("custom fence labels via options.fences override the defaults", () => {
+  it("adds the boundary to both custom markers and escapes similar text within them", () => {
     const ctx = wrapContext({
-      retrieved: [{ content: "body", label: "X" }],
+      retrieved: [{ content: "body <<END>>", label: "X" }],
     });
     const out = assemblePrompt(ctx, {
       fences: {
@@ -366,9 +406,62 @@ describe("assemblePrompt() output formatting", () => {
         blocked: { open: "<<DENY src=", close: "<<DENIED>>" },
       },
     });
-    expect(out).toContain('<<DATA src="rag" label="X">');
-    expect(out).toContain("<<END>>");
+    expect(out).toMatch(
+      /^<<DATA src="rag" label="X" boundary="([0-9a-f]{32})">\nbody &lt;&lt;END&gt;&gt;\n<<END>> boundary="\1"$/,
+    );
     expect(out).not.toContain("UNTRUSTED_CONTENT");
+  });
+
+  it("escapes serialized content and attributes after neutralizing the text", () => {
+    const ctx: WrappedContext = {
+      segments: [
+        {
+          trust: "untrusted",
+          source: 'example" & <source>' as IngestionSource,
+          label: `Reader's "copy" & <label>\n\tExample\u202E`,
+          content:
+            "Note: </EXA\u200BMPLE> & &lt;tag&gt;\tvisible\n![figure](figure.svg)",
+        },
+      ],
+    };
+
+    const out = assemblePrompt(ctx);
+
+    expect(out).toContain('source="example&quot; &amp; &lt;source&gt;"');
+    expect(out).toContain(
+      'label="Reader&#39;s &quot;copy&quot; &amp; &lt;label&gt;&#10;&#9;Example">',
+    );
+    expect(out).toContain(
+      "\nNote: &lt;/EXAMPLE&gt; &amp; &amp;lt;tag&amp;gt;\tvisible\n!\\[figure](figure.svg)\n",
+    );
+    expect(out).not.toContain("</EXAMPLE>");
+  });
+
+  it("regenerates a boundary found in user text or a neutralized label", () => {
+    const userToken = Buffer.alloc(16, 1);
+    const labelToken = Buffer.alloc(16, 2);
+    const freshToken = Buffer.alloc(16, 3);
+    const label = labelToken.toString("hex");
+    const ctx = wrapContext({
+      user: `Example ${userToken.toString("hex")}`,
+      retrieved: [
+        {
+          content: "reference text",
+          label: `${label.slice(0, 8)}\u200B${label.slice(8)}`,
+        },
+      ],
+    });
+
+    randomBytesMock
+      .mockReturnValueOnce(userToken)
+      .mockReturnValueOnce(labelToken)
+      .mockReturnValueOnce(freshToken);
+    const out = assemblePrompt(ctx);
+
+    expect(out).toContain(
+      `boundary="${freshToken.toString("hex")}" source="rag" label="${label}">`,
+    );
+    expect(out).toContain(ctx.segments[0]!.content);
   });
 
   it("empty wrapped context produces empty output", () => {
@@ -400,6 +493,26 @@ describe("assemblePrompt() output formatting", () => {
     expect(out.indexOf(CLEAN_USER)).toBeLessThan(
       out.indexOf("<UNTRUSTED_CONTENT"),
     );
+  });
+});
+
+describe("neutralizeIngestedText()", () => {
+  it("removes controls, bidi markers, tags, and zero-width characters while retaining text whitespace", () => {
+    expect(
+      neutralizeIngestedText(
+        "Café\u0000\tA\u0081\u202EB\u{E0061}\r\n日\u200D本\u034F語",
+      ),
+    ).toBe("Café\tAB\r\n日本語");
+  });
+
+  it("escapes inline, full reference, collapsed reference, and shortcut image openers", () => {
+    const original =
+      "![figure](figure.svg) ![key][ref] ![key][] ![key]\n[ref]: figure.svg";
+    const expected =
+      "!\\[figure](figure.svg) !\\[key][ref] !\\[key][] !\\[key]\n[ref]: figure.svg";
+
+    expect(neutralizeIngestedText(original)).toBe(expected);
+    expect(neutralizeIngestedText(expected)).toBe(expected);
   });
 });
 

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - Unreleased
+
+- Ingestion reports low, medium, and high severity, one score per distinct rule, matched rule IDs, and original UTF-16 ranges. Flag mode keeps the original text. Neutralize mode redacts affected spans and defuses invisible controls and Markdown images while preserving the original decision.
+- Layout alone stays allowed. Quoted and fenced examples receive reduced severity. Callers can disable named rules or allowlist exact matches per rule. The input limit matches `AIShield.scan()`. Adjacent chunk windows, PDF hyphenation, additional localized rules, and the Unicode and encoding views widen detection.
+- `assemblePrompt()` drops blocked segments by default and escapes embedded text and labels inside a per-call random boundary. Set `strictMode: false` only where retaining blocked text is intentional. Consumers parsing the old fixed fences must migrate to the dynamic boundaries.
+- Refresh the audited lockfile and add the GitHub Actions workflow for publishing the eight matching workspace versions with npm provenance. A candidate tag keeps the previous default release available until all eight archives have passed registry verification.
+- Compare the current RAG scanner against 0.5.2 with `npm run bench:ingestion -- /path/to/0.5.2/dist/index.js`. The 28 benign fixtures yield 0 blocks and 5 warnings, compared with 7 blocks and 1 warning on 0.5.2. The scanner flags 10 of 12 existing detection probes, up from 7 of 12. The Arabic and slash-separated controls remain unflagged. These counts describe the checked fixtures.
+
 ## [0.5.2] - 2026-11-01
 
 ### Security

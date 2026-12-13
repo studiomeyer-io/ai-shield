@@ -1,0 +1,214 @@
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Confirm the exact package version (for example 0.6.0)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NODE_VERSION: '24.24.0'
+  NPM_VERSION: '11.21.3'
+  RELEASE_VERSION: ${{ inputs.version }}
+  NPM_REGISTRY: https://registry.npmjs.org
+  PUBLISH_PACKAGES: >-
+    ai-shield-core
+    ai-shield-openai
+    ai-shield-anthropic
+    ai-shield-gemini
+    ai-shield-middleware
+    ai-shield-classifier-onnx
+    ai-shield-ai-sdk
+    ai-shield-google-genai
+
+jobs:
+  verify:
+    name: Verify and pack workspaces
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.tarballs.outputs.artifact-id }}
+
+    steps:
+      - name: Require main
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::Run this workflow from the main branch.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: ${{ env.NPM_REGISTRY }}
+          package-manager-cache: false
+
+      - name: Confirm release version and manifests
+        run: |
+          test "$(npm --version)" = "$NPM_VERSION"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+
+          const version = process.env.RELEASE_VERSION;
+          const repositoryUrl = 'git+https://github.com/studiomeyer-io/ai-shield.git';
+          assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, 'Enter an exact stable version');
+
+          const readManifest = (directory) => JSON.parse(readFileSync(`${directory}/package.json`, 'utf8'));
+          const root = readManifest('.');
+          assert.equal(version, root.version, 'The confirmed version must match the root package');
+
+          const manifests = root.workspaces.map(readManifest);
+          assert.deepEqual(manifests.map(({ name }) => name), process.env.PUBLISH_PACKAGES.split(' '));
+
+          for (const [index, manifest] of manifests.entries()) {
+            assert.equal(manifest.version, version, `${manifest.name} version`);
+            assert.equal(manifest.repository?.url, repositoryUrl, `${manifest.name} repository URL`);
+            assert.equal(manifest.repository?.directory, root.workspaces[index], `${manifest.name} repository directory`);
+
+            if (manifest.name !== 'ai-shield-core') {
+              const pins = [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]
+                .map((dependencies) => dependencies?.['ai-shield-core'])
+                .filter((pin) => pin !== undefined);
+              assert.ok(pins.length > 0 && pins.every((pin) => pin === version), `${manifest.name} core pins`);
+            }
+          }
+          JS
+
+      - name: Install and audit dependencies
+        run: |
+          npm ci --no-audit
+          npm audit
+          npm audit --omit=dev
+
+      - name: Test scanners
+        run: |
+          npm test
+          npm run bench:redos
+          node benchmarks/ingestion-coverage.mjs
+
+      - name: Pack and verify the release archives
+        run: |
+          mkdir -p "$RUNNER_TEMP/npm-release"
+          npm pack --workspaces --pack-destination "$RUNNER_TEMP/npm-release"
+          node benchmarks/package-entrypoints.mjs "$RUNNER_TEMP/npm-release"
+
+      - id: tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarballs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/npm-release/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish with npm provenance
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Configure this environment with a deployment branch rule for main.
+    environment: npm-release
+    permissions:
+      id-token: write
+
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: ${{ env.NPM_REGISTRY }}
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          path: ${{ runner.temp }}/npm-release
+          digest-mismatch: error
+
+      - name: Publish verified workspace archives
+        run: |
+          test "$(npm --version)" = "$NPM_VERSION"
+          read -r -a packages <<< "$PUBLISH_PACKAGES"
+          metadata="$RUNNER_TEMP/npm-release-metadata.json"
+          candidate_tag="release-$RELEASE_VERSION"
+          missing=()
+
+          fetch_version() {
+            curl --silent --show-error --retry 2 --max-time 30 --output "$metadata" \
+              --write-out '%{http_code}' --header 'Cache-Control: no-cache' \
+              "$NPM_REGISTRY/$1/$RELEASE_VERSION"
+          }
+
+          check_version() {
+            node --input-type=module - "$1" "$2" "$metadata" <<'JS'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+
+          const [, , name, archive, metadata] = process.argv;
+          const version = JSON.parse(readFileSync(metadata, 'utf8'));
+          const hash = createHash('sha512').update(readFileSync(archive)).digest('base64');
+          assert.equal(version.name, name);
+          assert.equal(version.version, process.env.RELEASE_VERSION);
+          assert.equal(version.dist?.integrity, 'sha512-' + hash);
+          assert.equal(version.dist?.attestations?.provenance?.predicateType, 'https://slsa.dev/provenance/v1');
+          JS
+          }
+
+          # A retry may resume an exact archive that the registry already attests.
+          for package in "${packages[@]}"; do
+            archive="$RUNNER_TEMP/npm-release/$package-$RELEASE_VERSION.tgz"
+            if [[ ! -f "$archive" ]]; then
+              echo "::error::Missing verified archive for $package@$RELEASE_VERSION."
+              exit 1
+            fi
+
+            status=$(fetch_version "$package")
+            case "$status" in
+              404) missing+=("$package") ;;
+              200) check_version "$package" "$archive" ;;
+              *)
+                echo "::error::npm returned HTTP $status for $package@$RELEASE_VERSION."
+                exit 1
+                ;;
+            esac
+          done
+
+          for package in "${missing[@]}"; do
+            npm publish --provenance --access public --ignore-scripts --registry "$NPM_REGISTRY" --tag "$candidate_tag" \
+              "$RUNNER_TEMP/npm-release/$package-$RELEASE_VERSION.tgz"
+          done
+
+          for package in "${packages[@]}"; do
+            archive="$RUNNER_TEMP/npm-release/$package-$RELEASE_VERSION.tgz"
+            for attempt in 1 2 3 4 5; do
+              status=$(fetch_version "$package")
+              if [[ "$status" == 200 ]] && check_version "$package" "$archive"; then break; fi
+              if [[ "$attempt" == 5 ]]; then
+                echo "::error::Could not verify $package@$RELEASE_VERSION with provenance."
+                exit 1
+              fi
+              sleep 3
+            done
+          done
+
+          for package in "${packages[@]}"; do
+            npm dist-tag add "$package@$RELEASE_VERSION" latest --registry "$NPM_REGISTRY"
+          done

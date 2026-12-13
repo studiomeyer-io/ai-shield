@@ -9,6 +9,12 @@ import type {
 } from "../types.js";
 import { createHash } from "node:crypto";
 import { IngestionScanner } from "../scanner/ingestion.js";
+import {
+  fenceBoundary,
+  prepareFence,
+  renderFence,
+  type FenceFields,
+} from "./content-fence.js";
 
 // ============================================================
 // wrapContext — Trust-Tier Context Streams
@@ -148,15 +154,17 @@ export async function scanWrappedContext(
     strictness: options.strictness ?? "high",
   });
   const results: NonNullable<WrappedContext["scanResults"]> = [];
+  const segments = ctx.segments.map((ref) => ({ ref, value: { ...ref } }));
+  const scanned = new Map<ContextSegment, ScannedSegment>();
   let worst: ScanDecision = "allow";
 
-  for (let i = 0; i < ctx.segments.length; i += 1) {
-    const seg = ctx.segments[i]!;
+  for (const [i, { ref, value: seg }] of segments.entries()) {
     // System segments skip the scanner — they're developer-authored and
     // running the heuristic over a real system prompt would flood with
     // false positives (system prompts ARE instructions, by definition).
     if (seg.trust === "system") {
       results.push({ segmentIndex: i, decision: "allow", violations: [] });
+      scanned.set(ref, { segment: seg, decision: "allow", index: i });
       continue;
     }
 
@@ -170,6 +178,7 @@ export async function scanWrappedContext(
       decision: r.decision,
       violations: r.violations,
     });
+    scanned.set(ref, { segment: seg, decision: r.decision, index: i });
     if (priority(r.decision) > priority(worst)) {
       worst = r.decision;
     }
@@ -177,117 +186,118 @@ export async function scanWrappedContext(
 
   ctx.scanResults = results;
   ctx.decision = worst;
+  scannedContexts.set(ctx, scanned);
   return ctx;
 }
 
-/**
- * Assemble a prompt string respecting tier boundaries.
- *
- * Order: `system` → `trusted` retrieved/memory/tool-desc → `user`
- *      → all remaining `untrusted` segments wrapped in fenced markers.
- *
- * Why `trusted` before `user`? Putting developer-marked trusted
- * context above the user message reduces the chance an untrusted user
- * prompt re-frames the trusted reference material below it.
- *
- * Untrusted segments are wrapped in an explicit fence so a downstream
- * model has a chance to attend to provenance. This is not a guarantee
- * (no in-band marker is) but it is the single highest-leverage
- * mitigation we can apply at the toolkit layer per Anthropic +
- * OpenAI Model Spec guidance.
- *
- * Pass `strictMode: true` to OMIT blocked segments entirely. Default
- * keeps them but fences them with a `<BLOCKED>` marker so an auditor
- * can see what was tried.
- */
+type ScannedSegment = {
+  segment: ContextSegment;
+  decision: ScanDecision;
+  index: number;
+};
+const scannedContexts = new WeakMap<
+  WrappedContext,
+  Map<ContextSegment, ScannedSegment>
+>();
+
 export interface AssembleOptions {
+  /** Omit blocked segments by default. Set to `false` to fence them for auditing. */
   strictMode?: boolean;
-  /** Custom fence labels. Defaults are sensible. */
+  /** Called when assembly detects a candidate boundary in the input and replaces it. */
+  onBoundaryCollision?: () => void;
+  /** Custom marker strings. `open` ends with a source attribute assignment. */
   fences?: {
     untrusted?: { open: string; close: string };
     blocked?: { open: string; close: string };
   };
 }
 
+type PromptPart =
+  { content: string } | (FenceFields & { fence: "untrusted" | "blocked" });
+
+/**
+ * Assemble system, trusted, user, and remaining untrusted segments in order.
+ * Embedded untrusted and explicitly retained blocked segments use the same
+ * random boundary in their opening and closing markers for this assembly.
+ */
 export function assemblePrompt(
   ctx: WrappedContext,
   options: AssembleOptions = {},
 ): string {
-  const fences = {
-    untrusted: options.fences?.untrusted ?? {
-      open: "<UNTRUSTED_CONTENT source=",
-      close: "</UNTRUSTED_CONTENT>",
-    },
-    blocked: options.fences?.blocked ?? {
-      open: "<BLOCKED_CONTENT source=",
-      close: "</BLOCKED_CONTENT>",
-    },
+  const decisions = new Map(
+    (ctx.scanResults ?? []).map(({ segmentIndex, decision }) => [
+      segmentIndex,
+      decision,
+    ]),
+  );
+  const scanned = scannedContexts.get(ctx);
+  const groups: Record<TrustTier | "user", PromptPart[]> = {
+    system: [],
+    trusted: [],
+    user: [],
+    untrusted: [],
   };
 
-  // Pre-build a segment→index map ONCE. Avoids O(n²) `indexOf` inside the
-  // assembly loop AND removes a TOCTOU on mutable `ctx.segments` (Critic
-  // H2 + Analyst A4 round 1 review).
-  const segmentIndexMap = new Map<ContextSegment, number>();
-  ctx.segments.forEach((s, i) => segmentIndexMap.set(s, i));
-  const segmentResultMap = new Map<
-    number,
-    NonNullable<WrappedContext["scanResults"]>[number]
-  >();
-  for (const r of ctx.scanResults ?? []) {
-    segmentResultMap.set(r.segmentIndex, r);
-  }
+  for (const [index, segment] of ctx.segments.entries()) {
+    const previous = scanned?.get(segment);
+    const blocked = scanned
+      ? !previous ||
+        previous.decision === "block" ||
+        decisions.get(previous.index) === "block" ||
+        previous.segment.content !== segment.content ||
+        previous.segment.trust !== segment.trust ||
+        previous.segment.source !== segment.source ||
+        previous.segment.label !== segment.label
+      : decisions.get(index) === "block";
+    if (blocked && options.strictMode !== false) continue;
 
-  const ordered: ContextSegment[] = [];
-  // 1. system
-  ordered.push(...ctx.segments.filter((s) => s.trust === "system"));
-  // 2. trusted (retrieved/memory/tool-desc the dev marked as trusted)
-  ordered.push(...ctx.segments.filter((s) => s.trust === "trusted"));
-  // 3. user (untrusted, source="user")
-  ordered.push(
-    ...ctx.segments.filter(
-      (s) => s.source === "user" && s.trust === "untrusted",
-    ),
-  );
-  // 4. all remaining untrusted, preserve original order within group.
-  for (const s of ctx.segments) {
-    if (s.trust === "untrusted" && s.source !== "user") {
-      ordered.push(s);
-    }
-  }
-
-  const parts: string[] = [];
-  for (const seg of ordered) {
-    const segIdx = segmentIndexMap.get(seg) ?? -1;
-    const segResult = segIdx >= 0 ? segmentResultMap.get(segIdx) : undefined;
-    const blocked = segResult?.decision === "block";
-
-    if (blocked) {
-      if (options.strictMode) {
-        // Drop entirely.
-        continue;
-      }
-      parts.push(
-        `${fences.blocked.open}"${seg.source}" label="${seg.label ?? ""}">\n${seg.content}\n${fences.blocked.close}`,
-      );
-      continue;
-    }
-
-    if (seg.trust === "system") {
-      parts.push(seg.content);
-    } else if (seg.trust === "trusted") {
-      parts.push(seg.content);
-    } else if (seg.source === "user" && seg.trust === "untrusted") {
-      // User input keeps its natural shape — fencing every user message
-      // creates more noise than signal.
-      parts.push(seg.content);
+    const group =
+      segment.trust === "untrusted" && segment.source === "user"
+        ? "user"
+        : segment.trust;
+    if (blocked || group === "untrusted") {
+      groups[group].push({
+        ...prepareFence(segment.content, segment.source, segment.label),
+        fence: blocked ? "blocked" : "untrusted",
+      });
     } else {
-      parts.push(
-        `${fences.untrusted.open}"${seg.source}" label="${seg.label ?? ""}">\n${seg.content}\n${fences.untrusted.close}`,
-      );
+      groups[group].push({ content: segment.content });
     }
   }
 
-  return parts.join("\n\n");
+  const parts = [
+    ...groups.system,
+    ...groups.trusted,
+    ...groups.user,
+    ...groups.untrusted,
+  ];
+  const customFences = [options.fences?.untrusted, options.fences?.blocked];
+  const boundary = fenceBoundary(
+    [
+      ...parts.flatMap((part) =>
+        "fence" in part
+          ? [part.content, part.source, part.label]
+          : [part.content],
+      ),
+      ...customFences.flatMap((fence) =>
+        fence ? [fence.open, fence.close] : [],
+      ),
+    ],
+    options.onBoundaryCollision,
+  );
+
+  return parts
+    .map((part) => {
+      if (!("fence" in part)) return part.content;
+
+      return renderFence(
+        part,
+        boundary,
+        part.fence === "blocked",
+        options.fences?.[part.fence],
+      );
+    })
+    .join("\n\n");
 }
 
 function hashContent(content: string): string {

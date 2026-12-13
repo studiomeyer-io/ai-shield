@@ -6,6 +6,7 @@ import type {
 } from "./types.js";
 import { ScannerChain } from "./scanner/chain.js";
 import { HeuristicScanner } from "./scanner/heuristic.js";
+import { inputSizeViolation } from "./scanner/input-limit.js";
 import { PIIScanner } from "./scanner/pii.js";
 import { ToolPolicyScanner } from "./policy/tools.js";
 import { PolicyEngine } from "./policy/engine.js";
@@ -64,30 +65,13 @@ export class AIShield {
     // Fail closed before scanning. Measure UTF-8 bytes; an invalid override
     // cannot disable the guard. Preserve the original text in the result.
     const guardStart = performance.now();
-    const configuredLimit = Number(
-      process.env.AI_SHIELD_MAX_INPUT_BYTES ?? 262_144,
-    );
-    const maxInputBytes =
-      Number.isSafeInteger(configuredLimit) && configuredLimit > 0
-        ? configuredLimit
-        : 262_144;
-    if (
-      input.length > maxInputBytes ||
-      Buffer.byteLength(input, "utf8") > maxInputBytes
-    ) {
+    const oversized = inputSizeViolation(input);
+    if (oversized) {
       const result: ScanResult = {
         safe: false,
         decision: "block",
         sanitized: input,
-        violations: [
-          {
-            type: "content_policy",
-            scanner: "input-size",
-            score: 1,
-            threshold: 1,
-            message: `Input exceeds the ${maxInputBytes}-byte UTF-8 scan limit`,
-          },
-        ],
+        violations: [oversized],
         meta: {
           scanDurationMs: performance.now() - guardStart,
           scannersRun: ["input-size"],
@@ -213,6 +197,8 @@ export class AIShield {
       this.chain.add(
         new HeuristicScanner({
           strictness: config.injection?.strictness ?? "medium",
+          action: config.injection?.action,
+          disabledRuleIds: config.injection?.disabledRuleIds,
           // Explicit threshold wins; explicit strictness uses the scanner's
           // thresholds. With neither option, preserve the preset's default.
           threshold:

@@ -1,6 +1,6 @@
 {
   "name": "ai-shield",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "private": true,
   "description": "LLM Security for TypeScript — Prompt Injection Detection, PII Protection, Cost Control, Audit Trail",
   "author": "StudioMeyer <hello@studiomeyer.io>",
@@ -48,6 +48,7 @@
     "clean": "tsc -b --clean && rm -rf packages/*/dist packages/*/*.tsbuildinfo",
     "bench:redos": "npm run build && node benchmarks/heuristic-redos.mjs",
     "bench:coverage": "npm run build && node benchmarks/coverage-limits.mjs",
+    "bench:ingestion": "npm run build && node benchmarks/ingestion-coverage.mjs",
     "test:openai-compat": "npm run build && node benchmarks/openai-compat.mjs",
     "test:package-exports": "npm run build && node benchmarks/package-entrypoints.mjs",
     "test:openai-peers": "npm run build && node benchmarks/openai-peers.mjs",

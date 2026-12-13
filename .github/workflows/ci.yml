@@ -58,6 +58,9 @@ jobs:
       - name: ReDoS growth regression
         run: npm run bench:redos
 
+      - name: Ingestion corpus
+        run: node benchmarks/ingestion-coverage.mjs
+
       - name: Package entrypoints
         run: npm run test:package-exports
 

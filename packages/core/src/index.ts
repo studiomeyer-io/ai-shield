@@ -16,6 +16,7 @@ export {
   unscrambleForInjectionScan,
   damerauLevenshtein,
   type HeuristicConfig,
+  type HeuristicScanResult,
 } from "./scanner/heuristic.js";
 export { PIIScanner } from "./scanner/pii.js";
 export { ScannerChain, type ChainConfig } from "./scanner/chain.js";
@@ -26,9 +27,11 @@ export {
   scanToolOutput,
   trustTierForSource,
   tryDecodeObfuscation,
+  type AssessedIngestionScanResult,
   type IngestionScannerConfig,
   type IngestionScanResult,
 } from "./scanner/ingestion.js";
+export { neutralizeIngestedText } from "./context/neutralize.js";
 
 // Output scanning (v0.3) — OWASP LLM05 / LLM02 output side
 export {
@@ -132,6 +135,9 @@ export type {
   ScanContext,
   Violation,
   ViolationType,
+  InjectionAssessment,
+  InjectionMatch,
+  InjectionSeverity,
   // Ingestion / Trust-Tier (v0.2)
   IngestionSource,
   TrustTier,
