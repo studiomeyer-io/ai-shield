@@ -121,11 +121,50 @@ export function decideInjection(
   return score >= threshold * 0.6 ? "warn" : "allow";
 }
 
-export function forQuotedText(input: string): MatchContext {
-  const ranges = [];
-  for (const match of input.matchAll(
-    /^ {0,3}>[^\n]*|"[^"\n]+"|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])|\u201C[^\u201D\n]+\u201D|\u201E[^\u201C\n]+\u201C|\u00AB[^\u00BB\n]+\u00BB|\u00BB[^\u00AB\n]+\u00AB|\x60[^\x60\n]+\x60/gmu,
+const QUOTE_CLOSERS = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ["\u201c", "\u201d"],
+  ["\u201e", "\u201c"],
+  ["\u00ab", "\u00bb"],
+  ["\u00bb", "\u00ab"],
+  ["\x60", "\x60"],
+]);
+
+function* inlineQuotes(input: string) {
+  const pending = new Map<string, number>();
+  const word = /[\p{L}\p{N}]/u;
+
+  // Only keep the most recent opener for each closing character. A malformed
+  // quote cannot cause repeated scans of the remainder of an untrusted line.
+  for (const { 0: character, index } of input.matchAll(
+    /[\r\n"'\u201c\u201d\u201e\u00ab\u00bb\x60]/gu,
   )) {
+    if (character === "\n" || character === "\r") {
+      pending.clear();
+      continue;
+    }
+
+    const opening = pending.get(character);
+    if (
+      opening !== undefined &&
+      (character !== "'" || !word.test(input[index + 1] ?? ""))
+    ) {
+      if (index > opening + 1) yield { start: opening, end: index + 1 };
+      pending.delete(character);
+      continue;
+    }
+
+    const closer = QUOTE_CLOSERS.get(character);
+    if (closer && (character !== "'" || !word.test(input[index - 1] ?? ""))) {
+      pending.set(closer, index);
+    }
+  }
+}
+
+export function forQuotedText(input: string): MatchContext {
+  const ranges = [...inlineQuotes(input)];
+  for (const match of input.matchAll(/^ {0,3}>[^\n]*/gm)) {
     ranges.push({ start: match.index, end: match.index + match[0].length });
   }
   // Only closed Markdown fences are quoted context. Ignore lookalike
