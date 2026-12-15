@@ -18,7 +18,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](tsconfig.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
-[![Tests: 872 passing](https://img.shields.io/badge/tests-872%20passing-brightgreen.svg)](tests/)
+[![Tests: 1186 passing](https://img.shields.io/badge/tests-1186%20passing-brightgreen.svg)](tests/)
 
 Prompt injection detection (incl. unicode-tag / leetspeak / typoglycemia / letter-splitting / multilingual evasion) · Indirect-injection (RAG / tool-desc / tool-output / memory / web) · Output scanning (SQL / shell / XSS / secret leak) · PII protection · Trust-tier context streams · Multi-agent trust propagation · Dual-LLM privilege separation · Memory poisoning detection · Tool policy enforcement · Circuit breakers · Async LLM-judge · Cost tracking · Audit logging
 
@@ -1347,7 +1347,7 @@ ai-shield/
 │           ├── express.ts     Express middleware
 │           └── hono.ts        Hono middleware
 │
-├── tests/                     50 files · 872 cases (vitest)
+├── tests/                     54 files · 1186 cases (vitest)
 │   ├── unit/                  scanners, policy, cost, wrappers, middleware
 │   ├── integration/           defense-in-depth + full-pipeline
 │   └── corpus/                labelled attack / benign regression harness
@@ -1362,10 +1362,10 @@ ai-shield/
 ## Tests
 
 ```bash
-npm test                       # 872 tests / 50 files in the Node 22 full suite
+npm test                       # 1186 tests / 54 files on Node 20 and 22
 npm run bench:redos             # repeated-trigger growth regression
 npm run bench:coverage          # labeled limitation probes
-npm run bench:ingestion         # benign document corpus plus existing detection probes
+npm run bench:ingestion         # compare decisions against the checked-in 0.5.2 baseline
 npm run test:package-exports    # all eight packed entrypoints
 npm run test:openai-peers        # includes the declared SDK 4.0.0 floor
 npm run test:anthropic-peers     # actual Anthropic clients and JSON/SSE
