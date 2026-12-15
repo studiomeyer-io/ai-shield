@@ -27,9 +27,9 @@ export default defineConfig([
   },
 
   // All TypeScript: syntax-level rules, no type information needed.
-  // Applies to packages/*/src, tests/, examples/, vitest.config.ts.
+  // Applies to packages/*/src, tests/, examples/, vitest.config.mts.
   {
-    files: ["**/*.ts"],
+    files: ["**/*.{ts,mts}"],
     // NOTE: tseslint.configs.stylistic was evaluated and deliberately NOT
     // adopted: it reports 64 findings (54x array-type, 6x no-empty-function,
     // ...) whose autofixes would rewrite tokens inside the scanner/policy

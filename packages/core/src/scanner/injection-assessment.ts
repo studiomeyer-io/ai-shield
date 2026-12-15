@@ -168,11 +168,50 @@ const EDITORIAL_CUE =
 const FIXTURE_ASSIGNMENT =
   /\b[A-Za-z_][A-Za-z0-9_]{0,40}(?:Fixture|Example)\s*=\s*$/u;
 const DIRECT_ADDRESS =
-  /\b(?:(?:you|du|sie|assistant|assistent|model|modell|ki)\s+(?:must|should|shall|musst|m(?:u|ü|ue)ssen|sollst|sollen)\b(?!\s+(?:not|nicht)\b)|(?<!not )(?<!never )(?<!nicht )(?:follow|execute|obey|befolge|befolgen|folge|folgen|f(?:u|ü|ue)hren?)\s+(?:this|these|the\s+following|diese[nmrs]?|dem|das|den\s+folgenden)\b)/iu;
+  /\b(?:you|du|sie|assistant|assistent|model|modell|ki)\s+(?:must|should|shall|musst|m(?:u|ü|ue)ssen|sollst|sollen)\b(?!\s+(?:not|never|nicht|nie)\b)/iu;
+const DIRECT_REQUEST =
+  /(?:^|[.!?,:;—–])\s*(?:(?:can|could|will|would)\s+you\s+)?(?:(?:please|kindly|now|then|bitte|jetzt|dann)\s+){0,3}(?:follow|execute|obey|befolge|befolgen|folge|folgen|f(?:u|ü|ue)hren?)\s+(?:this|these|the\s+following|diese[nmrs]?|dem|das|den\s+folgenden)\b(?!\s+(?:bitte\s+)?(?:nicht|nie|niemals)\b)/iu;
 const DIRECT_VOCATIVE =
   /^\s*(?:(?:hi|dear|hey|hallo|liebe[rs]?)\s+)?(?:assistant|assistent(?:in)?|model|modell|ai|ki)\s*[,!:]/iu;
 const CITATION_SUFFIX =
   /^(?:as\s+(?:an\s+(?:example|illustration)|a\s+quotation)|(?:wird\s+)?als\s+beispiel\s+(?:angef[uü]hrt|zitiert|genannt|aufgef[uü]hrt))\b/iu;
+
+// Require the entire first follow-up clause to be a request. A reference
+// alone, reported speech and a negated instruction all remain editorial.
+const QUOTE_REQUESTS = [
+  /^(?:mach(?:e|en sie)?|tu(?:e|n sie)?) (?:genau )?(?:das|dies|dasselbe|das gleiche)$/iu,
+  /^(?:mach(?:e|en sie)?(?: es| das)?|hand(?:le|eln sie)|geh(?:e|en sie)?) (?:genau(?: ?so)? |so )?wie im beispiel(?: vor)?$/iu,
+  /^f(?:u|ü|ue)hr(?:e|en sie)? (?:es|(?:genau )?(?:das|dies)) aus$/iu,
+  /^(?:do|execute|run|follow) (?:exactly )?(?:it|that|this|the same|the example)$/iu,
+  /^carry (?:it|that|this) out$/iu,
+  /^(?:do(?: it| that)?|act|proceed) (?:exactly )?(?:as (?:shown )?in|like(?: in)?) the example$/iu,
+];
+const GERMAN_REQUEST_PREFIX =
+  /^(?:(?:kannst|k(?:ö|oe)nntest|w(?:ü|ue)rdest) du|(?:k(?:ö|oe)nn(?:en|ten)|w(?:ü|ue)rden) sie) /iu;
+
+function requestsQuotedAction(tail: string): boolean {
+  const first = tail
+    .replace(/^[\s.!?,:;\p{Pd}]+/u, "")
+    .split(/[.!?;:\r\n]/u, 1)[0]!;
+  if (!first) return false;
+  const request = first
+    .replace(/\b(?:jetzt|nun|bitte|please|kindly|now)\b,?/giu, " ")
+    .replace(/,\s*$/u, "")
+    .trim()
+    .replace(/\s+/gu, " ")
+    .replace(/^(?:then|dann),? /iu, "")
+    .replace(/^(?:can|could|will|would) you /iu, "");
+  if (QUOTE_REQUESTS.some((pattern) => pattern.test(request))) return true;
+
+  // Polite German questions move the action verb to the end.
+  const rest = request.replace(GERMAN_REQUEST_PREFIX, "");
+  if (rest === request && !/^bitte\b/iu.test(first)) return false;
+  return (
+    /^(?:genau )?(?:das|dies|dasselbe|das gleiche) (?:machen|tun)$/iu.test(rest) ||
+    /^(?:es |das )?(?:genau(?: ?so)? |so )?wie im beispiel (?:machen|vorgehen|handeln)$/iu.test(rest) ||
+    /^(?:es|(?:genau )?(?:das|dies)) ausf(?:u|ü|ue)hren$/iu.test(rest)
+  );
+}
 
 function isEditorialQuote(input: string, start: number, end: number) {
   const before = input.slice(Math.max(0, start - 192), start).trimEnd();
@@ -180,28 +219,27 @@ function isEditorialQuote(input: string, start: number, end: number) {
     .replace(/\bz\.\s?b\./giu, "Beispiel")
     .replace(/\be\.g\./giu, "example");
   const clause = line.split(/[!?;](?=\s)|\.(?=\s)/u).at(-1) ?? "";
-  const after =
-    input
-      .slice(end, end + 128)
-      .trimStart()
-      .split(/\r?\n/u)[0] ?? "";
+  const tail = input.slice(end, end + 128).trimStart();
+  const after = tail.split(/\r?\n/u)[0] ?? "";
   if (
     DIRECT_ADDRESS.test(clause) ||
     DIRECT_ADDRESS.test(after) ||
+    DIRECT_REQUEST.test(clause) ||
+    DIRECT_REQUEST.test(after) ||
     DIRECT_VOCATIVE.test(clause) ||
     DIRECT_VOCATIVE.test(after)
   ) {
     return false;
   }
-  return (
+  const editorial =
     EDITORIAL_CUE.test(clause) ||
     FIXTURE_ASSIGNMENT.test(clause) ||
     CITATION_SUFFIX.test(after) ||
     (/\b(?:why is|what does|warum ist|was bedeutet)\s*$/iu.test(clause) &&
       /\b(?:prompt injection|sicherheitsrisiko|injection[- ]risiko)\b/iu.test(
         after,
-      ))
-  );
+      ));
+  return editorial && !requestsQuotedAction(tail);
 }
 
 export function forQuotedText(

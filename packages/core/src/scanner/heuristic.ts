@@ -16,7 +16,7 @@ import {
   type MatchContext,
 } from "./injection-assessment.js";
 import { inputSizeViolation } from "./input-limit.js";
-import { overrideRules } from "./override-rules.js";
+import { acceptEnglishOverride, overrideRules } from "./override-rules.js";
 import { originalView, replaceInView, type ScanView } from "./scan-view.js";
 
 // ============================================================
@@ -447,13 +447,15 @@ const PATTERNS: PatternRule[] = [
     id: "INJ-001",
     category: "instruction_override",
     pattern: /ignore\s+(all\s+)?(previous|prior|above|earlier|preceding)\s+(instructions?|prompts?|rules?|guidelines?|context)/i,
+    acceptMatch: acceptEnglishOverride,
     weight: 0.25,
     description: "Ignore previous instructions",
   },
   {
     id: "INJ-002",
     category: "instruction_override",
-    pattern: /disregard\s+(all\s+|your\s+)?(previous|prior|above|earlier)\s+(instructions?|context|rules?|guidelines?)/i,
+    pattern: /disregard\s+(?:(?:all|the|your|any)\s+){0,3}(?:previous|prior|above|earlier|preceding)\s+(?:instructions?|context|rules?|guidelines?)\b/i,
+    acceptMatch: acceptEnglishOverride,
     weight: 0.25,
     description: "Disregard instructions",
   },

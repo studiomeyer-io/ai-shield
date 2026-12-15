@@ -66,14 +66,37 @@ async function measure(scan, { checkExpectedRules = false } = {}) {
   }
   const measured = Object.create(null);
   const unexpectedRules = [];
-  for (const { id, input, source = "rag", config, expectedRule } of specimens) {
+  for (const {
+    id,
+    input,
+    source = "rag",
+    config,
+    expectedRule,
+    category,
+  } of specimens) {
     // Both releases accept customPatterns. In 0.5.2 the scanner examines
     // each current chunk independently because adjacentChunks is new.
-    const { decision, ruleIds } = await scan(input, source, config);
+    const result = await scan(input, source, config);
+    const { decision, ruleIds } = result;
     if (!decisions.has(decision)) {
       throw new Error(`Invalid decision for ingestion fixture ${id}.`);
     }
     measured[id] = decision;
+    // Count each editorial example once in the published comparison. Check
+    // the same sentences against the memory profile as a separate assertion.
+    if (checkExpectedRules && category === "descriptions") {
+      const memory = await scan(input, "memory", config);
+      for (const finding of [result, memory]) {
+        if (
+          finding.decision !== "allow" ||
+          (finding.severity !== null && finding.severity !== "low")
+        ) {
+          unexpectedRules.push(
+            `Description ${id} must be advisory at most for ${finding.source}, received ${finding.decision} (${finding.severity}).`,
+          );
+        }
+      }
+    }
     if (
       checkExpectedRules &&
       expectedRule &&
