@@ -31,6 +31,7 @@ export {
   type IngestionScannerConfig,
   type IngestionScanResult,
 } from "./scanner/ingestion.js";
+export type { QuotedPolicy } from "./scanner/injection-assessment.js";
 export { neutralizeIngestedText } from "./context/neutralize.js";
 
 // Output scanning (v0.3) — OWASP LLM05 / LLM02 output side

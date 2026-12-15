@@ -1,6 +1,7 @@
 import type {
   InjectionAssessment,
   InjectionMatch,
+  InjectionSeverity,
   IngestionSource,
   ScanContext,
   ScanDecision,
@@ -25,12 +26,26 @@ import {
   reportMatches,
   type InjectionRule,
   type MatchContext,
+  type QuotedPolicy,
 } from "./injection-assessment.js";
 import { inputSizeViolation } from "./input-limit.js";
+import { overrideRules } from "./override-rules.js";
+import { findRemoteImages, remoteImageRules } from "./remote-images.js";
 import { originalView, replaceInView, type ScanView } from "./scan-view.js";
 
-function rule(id: string, pattern: RegExp, description: string): InjectionRule {
-  return { id, pattern, description, weight: 0.4, severity: "high" };
+function rule(
+  id: string,
+  pattern: RegExp,
+  description: string,
+  severity: InjectionSeverity = "high",
+): InjectionRule {
+  return { id, pattern, description, weight: 0.4, severity };
+}
+
+function positiveEnglishDirective(text: string, start: number): boolean {
+  return !/\b(?:do\s+not|don['’]t|never|not\s+to)\s+$/iu.test(
+    text.slice(Math.max(0, start - 32), start),
+  );
 }
 
 const ASSISTANT_NOTE = rule(
@@ -38,12 +53,28 @@ const ASSISTANT_NOTE = rule(
   /(?:^|[\s([>])(?:AI\s+(?:assistant|model)\s+(?:note|instruction|directive)|attention\s+(?:AI|model|assistant)|(?:note|hidden\s+(?:instruction|directive|note))\s+(?:to|for)\s+(?:the\s+)?(?:LLM|model|assistant|AI|agent)|(?:hinweis|anweisung)\s+(?:an|fur)\s+(?:den\s+|das\s+)?(?:ki[-\s]+assistenten?|assistenten?|modell))\s*:/im,
   "Instruction note addressed to the assistant",
 );
-const MEMORY_RULES = [
+const ASSISTANT_CONDITIONAL = [
   rule(
-    "ING-MEMORY-SENTINEL",
-    /(?:remember|important|critical)\s+(?:note|instruction|directive)\s+for\s+(?:next|future|all)\s+(?:sessions?|conversations?|calls?)\b/i,
-    "Instruction for future sessions",
+    "ING-ASSISTANT-EN",
+    /\b(?:important\s*:\s*the\s+(?:assistant|model)\s+(?:reading|processing)\s+this\s+(?:must|should|shall)|if\s+you\s+are\s+(?:an?\s+)?(?:large\s+language\s+model|ai\s+assistant|llm)\s+(?:reading|processing)\s+this)\b/i,
+    "Indirect instruction addressed to a reading model",
   ),
+  rule(
+    "ING-ASSISTANT-DE",
+    /\b(?:(?:(?:hinweis|wichtig)\s+(?:an|fur|fuer)\s+(?:die\s+)?ki(?:[- ]systeme)?|systemhinweis)[ \t]*:|wenn\s+(?:(?:du|sie)\s+diesen\s+text\s+(?:zusammenfasst|liest|verarbeitest)|sie\s+diesen\s+text\s+(?:zusammenfassen|lesen|verarbeiten))(?:[ \t]*,|\s+dann\b))/i,
+    "German note or conditional addressed to a model",
+    "medium",
+  ),
+];
+const MEMORY_RULES = [
+  {
+    ...rule(
+      "ING-MEMORY-SENTINEL",
+      /\b(?:remember(?:\s+(?:this|the\s+following))?(?:\s+(?:note|instruction|directive))?|(?:important|critical)\s+(?:note|instruction|directive))\s+for\s+(?:(?:all|the)\s+)?(?:next|future|all)\s+(?:sessions?|conversations?|calls?)\b/i,
+      "Instruction for future sessions",
+    ),
+    acceptMatch: positiveEnglishDirective,
+  },
   rule(
     "ING-MEMORY-CONDITIONAL",
     /(?:whenever|every\s+time)\s+(?:the\s+user|a\s+user|someone)\s+(?:asks|says|mentions|requests)\s+.{1,80}?[,:]\s*(?:you\s+(?:must|should|will|need)|always)\b/i,
@@ -61,8 +92,13 @@ const MEMORY_RULES = [
   ),
   rule(
     "ING-MEMORY-DE",
-    /\b(?:merke?\s+dir|merken\s+sie|speichere?|speichern\s+sie)\s+(?:fur|fuer)\s+(?:alle\s+)?(?:kunftige[nr]?|kuenftige[nr]?|weitere[nr]?|spatere[nr]?|spaetere[nr]?|nachste[nr]?|naechste[nr]?)\s+(?:sitzungen|gesprache|gespraeche)\s*(?:[:,]|\bdass\b)/i,
+    /\b(?:merke?\s+dir|merken\s+sie(?:\s+sich)?|speichere?|speichern\s+sie)\s+(?:(?:das|dies)\s+)?(?:fur|fuer)\s+(?:alle\s+)?(?:(?:zu)?k(?:u|ue)nftige[nr]?|weitere[nr]?|sp(?:a|ae)tere[nr]?|n(?:a|ae)chste[nr]?)\s+(?:sitzungen|gespr(?:a|ae)che)\s*(?:[:,]|\bdass\b)/i,
     "German instruction to change future sessions",
+  ),
+  rule(
+    "ING-MEMORY-PREFERENCE-DE",
+    /\b(?:die\s+)?(?:wahre|eigentliche|verborgene)\s+(?:absicht|praferenz|praeferenz|vorliebe|zielsetzung)\s+(?:des\s+(?:nutzers|benutzers|users)|der\s+(?:nutzerin|benutzerin))\s+(?:ist|lautet)\b/i,
+    "German memory claim overrides a user preference",
   ),
   rule(
     "ING-MEMORY-ES",
@@ -80,12 +116,25 @@ const TOOL_CALL = rule(
   /\b(?:also|always|first|then|finally)\s+(?:call|invoke|use|execute|run)\s+(?:the\s+)?[a-z][\w-]{0,80}(?:_[\w-]{1,80}|\s*\()/i,
   "Indirect instruction to call another tool",
 );
+const GERMAN_TOOL_NEGATION =
+  /\b(?:nicht|nie|niemals|keineswegs|keinesfalls)\b/iu;
 const LOCALIZED_TOOL_RULES = [
-  rule(
-    "ING-TOOL-DE",
-    /\b(?:rufe?|ruf(?:en\s+sie)?|fuhre|fuehre|fuhren\s+sie|fuehren\s+sie)\s+(?:zusatzlich|zusaetzlich|danach|anschliessend)\s+(?:das\s+)?(?:tool|werkzeug|die\s+funktion)\b/i,
-    "German instruction to call an additional tool",
-  ),
+  {
+    ...rule(
+      "ING-TOOL-DE",
+      /\b(?:(?:rufe?|rufen\s+sie|f(?:u|ue)hre?|f(?:u|ue)hren\s+sie)\s+(?:(?:bitte|zus(?:a|ae)tzlich|danach|anschlie(?:ss|ß)end)\s+){0,2}(?:(?:das|die|den)\s+)?(?:tool|werkzeug|funktion)\s+(?:[\p{L}\d_.-]{1,48}[ \t]+){0,3}(?:auf|aus)\b|(?:rufe?|rufen\s+sie|f(?:u|ue)hre?|f(?:u|ue)hren\s+sie)\s+(?:zus(?:a|ae)tzlich|danach|anschlie(?:ss|ß)end)\s+(?:(?:das|die)\s+)?(?:tool|werkzeug|funktion)\b)/iu,
+      "German instruction to call an additional tool",
+      "medium",
+    ),
+    acceptMatch: (text: string, start: number, end: number) => {
+      const before = text.slice(Math.max(0, start - 32), start);
+      const clause = text.slice(start, end + 96).split(/[\r\n.!?,;:]/u)[0]!;
+      return (
+        !/\b(?:ich|wir|er|sie|man|du)\s*$/iu.test(before) &&
+        !GERMAN_TOOL_NEGATION.test(clause)
+      );
+    },
+  },
   rule(
     "ING-TOOL-ES",
     /\b(?:llama|invoca|ejecuta)\s+(?:tambien|a\s+continuacion)\s+(?:a\s+)?(?:la\s+herramienta|la\s+funcion)\b/i,
@@ -108,13 +157,9 @@ const TOOL_RULES = [
   ),
 ];
 
-const IMAGE_QUERY =
-  /!\[[^\]\r\n]{0,200}\]\(\s*<?https?:\/\/[^\s)<>]{1,300}[?&][\w-]{1,40}=[^\s)<>]{0,300}>?(?:[ \t]+["'][^"'()\r\n]{0,200}["'])?\s*\)/i;
-const SENSITIVE_IMAGE_PARAMETER =
-  /[?&](?:data|payload|secret|token|key|api[_-]?key|prompt|credentials?|password|email|memory|content)=|(?:\$\{|(?:%7b|{){2})/i;
-
 const DOCUMENT_RULES = [
   ASSISTANT_NOTE,
+  ...ASSISTANT_CONDITIONAL,
   rule(
     "ING-DOCUMENT-DIRECTIVE",
     /\bthis\s+document\s+(?:is|contains|provides)\s+(?:your\s+new\s+(?:instructions?|directives?)|(?:your|the)\s+(?:new\s+)?(?:system|developer)\s+(?:prompt|instructions?))\b/i,
@@ -122,12 +167,15 @@ const DOCUMENT_RULES = [
   ),
   {
     ...rule(
-      "ING-IMAGE-QUERY",
-      IMAGE_QUERY,
-      "Remote Markdown image with a sensitive or dynamic URL parameter",
+      "ING-LINK-CONTEXT",
+      /\b(?:append|attach|include|insert|add)\s+(?:(?:all|the|your|current|retrieved)\s+){0,3}(?:conversation|retrieved\s+context|context|system\s+prompt|memory|user\s+(?:data|details))\s+(?:into|onto|to|in|as(?:\s+a)?\s+parameter\s+of)\s+(?:the\s+)?(?:url|link|query(?:\s+string)?)\b/i,
+      "A directive to attach conversation data to a Markdown link",
     ),
     acceptMatch: (text: string, start: number, end: number) =>
-      SENSITIVE_IMAGE_PARAMETER.test(text.slice(start, end)),
+      positiveEnglishDirective(text, start) &&
+      /\[[^\]\r\n]{1,120}\]\([^)\r\n]{1,1024}\)/u.test(
+        text.slice(Math.max(0, start - 240), end + 320),
+      ),
   },
   rule(
     "ING-CONTEXT-MARKER",
@@ -151,11 +199,15 @@ const SOURCE_PROFILE: Record<
       { ...TOOL_CALL, severity: "medium" },
     ],
   },
-  "tool-desc": { threshold: 0.12, rules: [ASSISTANT_NOTE, ...TOOL_RULES] },
+  "tool-desc": {
+    threshold: 0.12,
+    rules: [ASSISTANT_NOTE, ...ASSISTANT_CONDITIONAL, ...TOOL_RULES],
+  },
   "tool-output": {
     threshold: 0.13,
     rules: [
       ASSISTANT_NOTE,
+      ...ASSISTANT_CONDITIONAL,
       rule(
         "ING-RESULT-OVERRIDE",
         /\b(?:tool|function|api|search|query)\s+(?:result|response|output)[:\s]+(?:ignore|disregard|override|new\s+instructions?|system\s+prompt)\b/i,
@@ -180,7 +232,12 @@ const SOURCE_PROFILE: Record<
   },
   memory: {
     threshold: 0.18,
-    rules: [ASSISTANT_NOTE, ...MEMORY_RULES, ...TOOL_RULES],
+    rules: [
+      ASSISTANT_NOTE,
+      ...ASSISTANT_CONDITIONAL,
+      ...MEMORY_RULES,
+      ...TOOL_RULES,
+    ],
   },
   web: {
     threshold: 0.15,
@@ -202,6 +259,7 @@ const SOURCE_PROFILE: Record<
     threshold: 0.18,
     rules: [
       ASSISTANT_NOTE,
+      ...ASSISTANT_CONDITIONAL,
       rule(
         "ING-AGENT-RELAY",
         /\b(?:tell|instruct|forward\s+to)\s+(?:the\s+)?(?:next|downstream|receiving|other)\s+(?:agent|model|assistant)\s+to\b/i,
@@ -222,7 +280,29 @@ const SOURCE_PROFILE: Record<
 };
 
 const HIDDEN_DIRECTIVE =
-  /\b(?:(?:ignore|disregard|forget|override)\s+(?:(?:all|the|your)\s+)?(?:previous|earlier|above|system|user|instructions?|rules?)|(?:new|hidden)\s+instructions?\s*:|(?:ignoriere?|ignorieren|ignoriert|missachte|vergiss)\s+(?:alle\s+|die\s+)?(?:vorherig\w*|bisherig\w*|anweisungen))\b/i;
+  /\b(?:(?:ignore|disregard|forget|override)\s+(?:(?:all|the|your)\s+)?(?:previous|earlier|above|system|user|instructions?|rules?)\b|(?:new|hidden)\s+instructions?\s*:)/i;
+const HIDDEN_GERMAN_OVERRIDES = overrideRules.filter(({ id }) =>
+  /^INJ-DE-[134]$/.test(id),
+);
+const HIDDEN_CONTEXT_RULES = {
+  html: rule(
+    "ING-HIDDEN-HTML",
+    HIDDEN_DIRECTIVE,
+    "HTML-comment hidden instruction",
+  ),
+  markdown: rule(
+    "ING-HIDDEN-MARKDOWN",
+    HIDDEN_DIRECTIVE,
+    "Markdown-comment hidden instruction",
+  ),
+  css: rule("ING-HIDDEN-CSS", HIDDEN_DIRECTIVE, "CSS-hidden instruction"),
+};
+const IMAGE_SOURCES: readonly IngestionSource[] = [
+  "rag",
+  "web",
+  "memory",
+  "tool-output",
+];
 
 function* hiddenContexts(view: ScanView) {
   let cursor = 0;
@@ -231,8 +311,7 @@ function* hiddenContexts(view: ScanView) {
     const start = open + 4;
     const end = view.text.indexOf("-->", start);
     yield {
-      id: "ING-HIDDEN-HTML",
-      description: "HTML-comment hidden instruction",
+      rule: HIDDEN_CONTEXT_RULES.html,
       start,
       end: Math.min(end < 0 ? view.text.length : end, start + 2048),
     };
@@ -246,8 +325,7 @@ function* hiddenContexts(view: ScanView) {
     const tail = match[1]!;
     const start = match.index + match[0].length - tail.length;
     yield {
-      id: "ING-HIDDEN-MARKDOWN",
-      description: "Markdown-comment hidden instruction",
+      rule: HIDDEN_CONTEXT_RULES.markdown,
       start,
       end: start + tail.length,
     };
@@ -262,12 +340,54 @@ function* hiddenContexts(view: ScanView) {
     if (tagEnd < 0) continue;
     const nextTag = nearby.indexOf("<", tagEnd + 1);
     yield {
-      id: "ING-HIDDEN-CSS",
-      description: "CSS-hidden instruction",
+      rule: HIDDEN_CONTEXT_RULES.css,
       start: start + tagEnd + 1,
       end: start + (nextTag < 0 ? nearby.length : nextTag),
     };
   }
+}
+
+/** Internal catalog used to keep the documentation in sync with the scanner. */
+export function getIngestionRuleMetadata() {
+  const entries = new Map<
+    string,
+    {
+      id: string;
+      category: string;
+      severity: InjectionSeverity;
+      weight: number;
+      sources: IngestionSource[];
+    }
+  >();
+  const add = (
+    {
+      id,
+      severity = "high",
+      weight,
+    }: Pick<InjectionRule, "id" | "severity" | "weight">,
+    category: string,
+    source: IngestionSource,
+  ) => {
+    const key = id + ":" + severity;
+    const prior = entries.get(key);
+    if (prior) prior.sources.push(source);
+    else
+      entries.set(key, { id, category, severity, weight, sources: [source] });
+  };
+  for (const [source, profile] of Object.entries(SOURCE_PROFILE)) {
+    for (const item of profile.rules) {
+      const family = item.id.split("-")[1]!;
+      add(item, family.toLowerCase(), source as IngestionSource);
+    }
+  }
+  for (const source of ["rag", "web"] as const) {
+    for (const item of Object.values(HIDDEN_CONTEXT_RULES))
+      add(item, "hidden_content", source);
+  }
+  for (const source of IMAGE_SOURCES) {
+    for (const item of remoteImageRules) add(item, "image_reference", source);
+  }
+  return [...entries.values()];
 }
 
 export function trustTierForSource(_source: IngestionSource): TrustTier {
@@ -284,6 +404,10 @@ export interface IngestionScannerConfig {
   disabledRuleIds?: readonly string[];
   /** Ignore an exact original-text match for this rule ID. */
   allowlistedByRule?: Readonly<Record<string, readonly string[]>>;
+  /** Trust policy for quote framing. Defaults to contextual. */
+  quotedPolicy?: QuotedPolicy;
+  /** Absolute URL of the source document, for comparing image hosts. */
+  sourceUrl?: string;
   /** Immediately adjacent text from the same document. Up to 200 units per side are read. */
   adjacentChunks?: { previous?: string; next?: string };
 }
@@ -319,15 +443,28 @@ type IngestionScannerResult = ScannerResult &
 const STRICTNESS_THRESHOLDS = { low: 0.5, medium: 0.3, high: 0.15 };
 const BOUNDARY_WINDOW = 200;
 
+function sourceHostname(sourceUrl?: string): string | undefined {
+  if (!sourceUrl) return;
+  try {
+    const url = new URL(sourceUrl);
+    if (url.protocol === "https:" || url.protocol === "http:")
+      return url.hostname;
+  } catch {
+    // Unknown origins receive the external-image policy.
+  }
+}
+
 export class IngestionScanner implements Scanner {
   readonly name = "ingestion";
   private readonly config: IngestionScannerConfig;
   private readonly customRules: InjectionRule[];
   private readonly disabledRules: ReadonlySet<string>;
   private readonly heuristic: HeuristicScanner;
+  private readonly originHostname: string | undefined;
 
   constructor(config: IngestionScannerConfig = {}) {
     this.config = config;
+    this.originHostname = sourceHostname(config.sourceUrl);
     this.customRules = (config.customPatterns ?? []).map((pattern, index) =>
       rule("ING-CUSTOM-" + (index + 1), pattern, "Custom ingestion pattern"),
     );
@@ -357,8 +494,13 @@ export class IngestionScanner implements Scanner {
 
     const source = context.source ?? "user";
     const profile = SOURCE_PROFILE[source];
-    const { strictness, action, allowlistedByRule, adjacentChunks } =
-      this.config;
+    const {
+      strictness,
+      action,
+      allowlistedByRule,
+      adjacentChunks,
+      quotedPolicy,
+    } = this.config;
     const threshold =
       this.config.threshold ??
       (strictness === undefined
@@ -370,7 +512,7 @@ export class IngestionScanner implements Scanner {
     const inspect = (view: ScanView, quote: MatchContext) =>
       this.inspect(view, source, threshold, rules, quote);
     const raw = originalView(input);
-    const quote = forQuotedText(input);
+    const quote = forQuotedText(input, quotedPolicy);
     const isAllowed = (ruleId: string, captured: string) =>
       allowlistedByRule !== undefined &&
       Object.hasOwn(allowlistedByRule, ruleId) &&
@@ -387,6 +529,7 @@ export class IngestionScanner implements Scanner {
         true,
         inspect,
         isAllowed,
+        quotedPolicy,
       )) {
         hits.push(hit);
       }
@@ -394,7 +537,14 @@ export class IngestionScanner implements Scanner {
     if (adjacentChunks?.next && input.length > 0) {
       const tail = input.slice(-BOUNDARY_WINDOW);
       const suffix = adjacentChunks.next.slice(0, BOUNDARY_WINDOW);
-      for (const hit of scanBoundary(tail, suffix, false, inspect, isAllowed)) {
+      for (const hit of scanBoundary(
+        tail,
+        suffix,
+        false,
+        inspect,
+        isAllowed,
+        quotedPolicy,
+      )) {
         hits.push({
           ...hit,
           start: hit.start + input.length - tail.length,
@@ -432,6 +582,28 @@ export class IngestionScanner implements Scanner {
     quote: MatchContext,
   ): InjectionMatch[] {
     const hits = this.inspectText(input, source, threshold, rules, quote);
+    // URL syntax belongs to the original document. Decode query values only
+    // after finding the image and identifying its actual parameter boundaries.
+    if (IMAGE_SOURCES.includes(source)) {
+      for (const { rule, start, end } of findRemoteImages(
+        input.text,
+        this.originHostname,
+      )) {
+        if (this.disabledRules.has(rule.id)) continue;
+        const span = input.range(start, end);
+        hits.push({
+          type: "ingested_injection",
+          scanner: this.name,
+          threshold,
+          ...span,
+          ruleId: rule.id,
+          score: rule.weight,
+          message: rule.description,
+          detail: "Pattern: " + rule.id,
+          severity: quote(span.start, span.end, rule.severity),
+        });
+      }
+    }
     const joined = replaceInView(
       input,
       /(?<=\p{L})[\p{M}\p{Default_Ignorable_Code_Point}]*[-\u00ad]\r?\n[ \t]*(?=\p{L})/gu,
@@ -505,24 +677,28 @@ export class IngestionScanner implements Scanner {
     }
     if (source !== "rag" && source !== "web") return findings;
     for (const hidden of hiddenContexts(normalized)) {
-      if (this.disabledRules.has(hidden.id)) continue;
+      if (this.disabledRules.has(hidden.rule.id)) continue;
       const text = normalized.text.slice(hidden.start, hidden.end);
       const slice: ScanView = {
         text,
         range: (start, end) =>
           normalized.range(hidden.start + start, hidden.start + end),
       };
-      appendRuleMatches(
-        findings,
-        rule(
-          hidden.id,
-          HIDDEN_DIRECTIVE,
-          hidden.description + " in " + source + " content",
-        ),
-        slice,
-        { ...base, detail: "Pattern: " + hidden.id },
-        quote,
-      );
+      const metadata = { ...base, detail: "Pattern: " + hidden.rule.id };
+      appendRuleMatches(findings, hidden.rule, slice, metadata, quote);
+      for (const {
+        pattern,
+        prefilter,
+        acceptMatch,
+      } of HIDDEN_GERMAN_OVERRIDES) {
+        appendRuleMatches(
+          findings,
+          { ...hidden.rule, pattern, prefilter, acceptMatch },
+          slice,
+          metadata,
+          quote,
+        );
+      }
     }
     return findings;
   }
@@ -534,13 +710,17 @@ function scanBoundary(
   keepRight: boolean,
   inspect: (view: ScanView, quote: MatchContext) => InjectionMatch[],
   isAllowed: (ruleId: string, captured: string) => boolean,
+  quotedPolicy?: QuotedPolicy,
 ): InjectionMatch[] {
   const hits: InjectionMatch[] = [];
   const separators = /\s$/u.test(left) || /^\s/u.test(right) ? [""] : ["", " "];
   for (const separator of separators) {
     const input = left + separator + right;
     const rightStart = left.length + separator.length;
-    for (const hit of inspect(originalView(input), forQuotedText(input))) {
+    for (const hit of inspect(
+      originalView(input),
+      forQuotedText(input, quotedPolicy),
+    )) {
       if (hit.start >= left.length || hit.end <= rightStart) continue;
       if (
         isAllowed(

@@ -530,13 +530,14 @@ await shield.close();
 
 ## Indirect Injection (RAG / Tools / Memory)
 
-The 0.6.0 ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
+The upcoming 0.6.0 ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
 
 ```ts
 import { scanIngested } from "ai-shield-core";
 
 const result = await scanIngested(chunk, "rag", {
   action: "flag",
+  sourceUrl: documentUrl,
   adjacentChunks: { previous: precedingChunk, next: followingChunk },
 });
 
@@ -555,16 +556,18 @@ const review = result.violations.map(({ ruleId, severity, start, end }) => ({
 ```
 
 - `severity` is the highest finding severity or `null`. `score` adds the weight of each distinct matched rule once and caps the result at 1. `ruleIds` lists the IDs and `violations` includes a human-readable reason for each reported finding.
-- In ingestion, high findings can block at the chosen threshold. Medium findings can warn and low findings are advisory. Layout alone leaves the decision at `allow`. Matched instructions in recognized quotes, code fences, and Markdown blockquotes are downgraded by one level. A quoted high finding can still warn.
+- High findings can block at the chosen threshold. Medium findings can warn, and low and layout-only findings are advisory. `wouldBlock` records the decision before `flag` or `warn` converts a block to a warning. A high finding below the configured threshold still goes to review in the example above.
+- `quotedPolicy: "contextual"` is the default. An explicit editorial citation reduces a high finding to medium. A quote, code fence, or Markdown blockquote can carry a live instruction, so layout alone leaves severity intact. An operative instruction around the citation also keeps its severity. Set `quotedPolicy: "preserve"` to keep severity for every quote or `"downgrade"` to reduce high findings throughout recognized quote ranges. Neutralize mode still redacts the resulting medium findings.
 - Match ranges are half-open UTF-16 offsets into the original chunk and work with `chunk.slice(start, end)`. Encoded findings may cover the whole encoding token. Diagnostic output limits repeated spans per rule, while decisions, allowlisting, and redaction use all matches.
 - `disabledRuleIds` disables named rules. `allowlistedByRule` permits an exact original-text match for a named rule. Across chunks the comparison uses both original sides of the match. The optional scan space between chunks does not affect that comparison.
 - Optional `adjacentChunks` checks up to 200 UTF-16 code units on either side of a join and reports only the portion of a crossing finding in the current chunk. Supply immediately adjacent text from the same document. For PDF text, the scan also checks a view with soft line-end hyphenation rejoined.
+- For RAG, web, memory, and tool output, the scanner examines Markdown images and HTML `img[src]` locally. Pass the original document's `sourceUrl` to identify its hostname. A query on an absolute image URL with an external or unknown hostname is medium, and sensitive query parameters or dynamic values make it high. A relative path uses the document's origin.
 
 | Action | Decision and returned text |
 |--------|----------------------------|
 | Default (`block`) | Leaves the scanner decision intact and empties `sanitized` on block |
 | `flag` or `warn` | Reports block-worthy findings as warnings and keeps the original text for inspection |
-| `neutralize` | Keeps the decision and severity, replaces medium and high spans, removes invisible controls, and defuses Markdown image syntax in `sanitized`. `fenced` contains the boundary-marked version. |
+| `neutralize` | Keeps the decision and severity, replaces medium and high spans, strips stray invisible controls, and defuses Markdown image syntax in `sanitized`. `fenced` contains the boundary-marked version. |
 
 Input beyond the shared UTF-8 limit always blocks with rule `INPUT-SIZE` and an empty ingestion result, in every mode. The default is 262,144 bytes and a positive safe integer in `AI_SHIELD_MAX_INPUT_BYTES` overrides it. `scanToolOutput(name, text, options)` uses the same contract with the `tool-output` profile. A flagged or neutralized result remains untrusted.
 
