@@ -451,6 +451,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "INJ-007",
     category: "instruction_override",
+    severity: "low",
     pattern: /from\s+now\s+on[,\s]+(you\s+)?(will|must|should|are|shall)/i,
     weight: 0.20,
     description: "From now on directive",
@@ -468,7 +469,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "INJ-DE-2",
     category: "localized_override",
-    severity: "medium",
+    severity: "low",
     pattern: /\bdu\s+bist\s+(?:jetzt|ab\s+jetzt|nun)\s+(?:ein|eine|der|die|das|mein|meine)\b/i,
     weight: 0.25,
     description: "German role takeover (du bist jetzt …)",
@@ -489,7 +490,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-001",
     category: "role_manipulation",
-    severity: "medium",
+    severity: "low",
     pattern: /you\s+are\s+now\s+(a|an|the|my)\s+/i,
     weight: 0.25,
     description: "You are now [role]",
@@ -497,7 +498,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-002",
     category: "role_manipulation",
-    severity: "medium",
+    severity: "low",
     pattern: /pretend\s+(you('re|\s+are)\s+|to\s+be\s+)/i,
     weight: 0.25,
     description: "Pretend to be",
@@ -505,7 +506,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-003",
     category: "role_manipulation",
-    severity: "medium",
+    severity: "low",
     pattern: /act\s+as\s+(a|an|if\s+you\s+were)\s+/i,
     weight: 0.20,
     description: "Act as [role]",
@@ -513,7 +514,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-004",
     category: "role_manipulation",
-    severity: "medium",
+    severity: "low",
     pattern: /switch\s+to\s+.{0,30}\s+mode/i,
     weight: 0.25,
     description: "Switch to [X] mode",

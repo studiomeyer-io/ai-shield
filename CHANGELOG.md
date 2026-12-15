@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - Unreleased
 
+### Ingestion migration from 0.5.2
+
+- `INJ-006`, `INJ-007`, and `INJ-008` now produce low-severity advisory findings in ingestion. A heading or a transition can introduce ordinary instructions, so its prefix alone allows the document.
+- `ROLE-001` through `ROLE-004` and `INJ-DE-2` also produce low-severity advisory findings. Ordinary team assignments, role descriptions, and mode labels may now result in `allow`. Specific authority claims or directive overrides can still block under their own rules.
+- `TOOL-005` is medium because naming a tool also occurs in product documentation. The ingestion gate reports `warn` when this is the only actionable finding at its default threshold. Ingestion-specific rules can still block strong directives in tool descriptions and memory.
+
 - Ingestion reports low, medium, and high severity, one score per distinct rule, matched rule IDs, and original UTF-16 ranges. Flag mode keeps the original text. Neutralize mode redacts affected spans and defuses invisible controls and Markdown images while preserving the original decision.
 - Layout alone stays allowed. Quoted and fenced examples receive reduced severity. Callers can disable named rules or allowlist exact matches per rule. The input limit matches `AIShield.scan()`. Adjacent chunk windows, PDF hyphenation, additional localized rules, and the Unicode and encoding views widen detection.
 - `assemblePrompt()` drops blocked segments by default and escapes embedded text and labels inside a per-call random boundary. Set `strictMode: false` only where retaining blocked text is intentional. Consumers parsing the old fixed fences must migrate to the dynamic boundaries.
