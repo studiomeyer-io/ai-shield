@@ -72,6 +72,18 @@ describe("decodedViews", () => {
     });
   });
 
+  it("only takes hex at ASCII word boundaries, including fragmented runs", () => {
+    const source = "x676f6c64 676f6c64_ 67 6f 6c 64!";
+    const results = [...decodedViews(originalView(source))].filter(
+      ({ encoding }) => encoding === "hex",
+    );
+    expect(results.map(({ view }) => view.text)).toEqual(["gold"]);
+    expect(results[0]!.view.range(0, 4)).toEqual({
+      start: source.indexOf("67 6f"),
+      end: source.length - 1,
+    });
+  });
+
   it("decodes distant percent clusters with nearby words and projects UTF-16 ranges", () => {
     const first = "🙂 sky: light%20blue";
     const second = "forecast: caf%C3%A9";
@@ -113,6 +125,35 @@ describe("decodedViews", () => {
       start: source.indexOf("Oyhr"),
       end: source.indexOf("Oyhr") + 4,
     });
+  });
+
+  it("maps single characters inside adjacent percent escapes, skipping invalid clusters intact", () => {
+    const raw = "bad %E2%82; %62%6C%75%65%F0%9F%8C%BF%C3%A9%67%6F%6C%64!";
+    const view = [...decodedViews(originalView(raw))].find(
+      (candidate) => candidate.encoding === "percent",
+    )!.view;
+    expect(view.text).toBe("bad %E2%82; blue🌿égold!");
+    for (const [part, expected] of [
+      ["blue", "%62%6C%75%65"],
+      ["🌿", "%F0%9F%8C%BF"],
+      ["\ud83c", "%F0%9F%8C%BF"],
+      ["é", "%C3%A9"],
+      ["égold!", "%C3%A9%67%6F%6C%64!"],
+      ["%82; blue", "%82; %62%6C%75%65"],
+    ] as const) {
+      const at = view.text.indexOf(part);
+      const range = view.range(at, at + part.length);
+      expect(raw.slice(range.start, range.end)).toBe(expected);
+    }
+  });
+
+  it("rotates only ASCII letters and preserves every other UTF-16 code unit", () => {
+    const other = "\u0141\u0161\ud841 👋 \udc61";
+    const views = [...decodedViews(originalView(`AMNZ[${other}]amnz`))];
+    expect(views.find(({ encoding }) => encoding === "rot13")?.view.text).toBe(
+      `NZAM[${other}]nzam`,
+    );
+    expect([...decodedViews(originalView(other))]).toEqual([]);
   });
 
   it.each([

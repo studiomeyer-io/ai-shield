@@ -18,7 +18,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](tsconfig.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
-[![Tests: 1186 passing](https://img.shields.io/badge/tests-1186%20passing-brightgreen.svg)](tests/)
+[![Tests: 1253 passing](https://img.shields.io/badge/tests-1253%20passing-brightgreen.svg)](tests/)
 
 Prompt injection detection (incl. unicode-tag / leetspeak / typoglycemia / letter-splitting / multilingual evasion) · Indirect-injection (RAG / tool-desc / tool-output / memory / web) · Output scanning (SQL / shell / XSS / secret leak) · PII protection · Trust-tier context streams · Multi-agent trust propagation · Dual-LLM privilege separation · Memory poisoning detection · Tool policy enforcement · Circuit breakers · Async LLM-judge · Cost tracking · Audit logging
 
@@ -557,11 +557,11 @@ const review = result.violations.map(({ ruleId, severity, start, end }) => ({
 
 - `severity` is the highest finding severity or `null`. `score` adds the weight of each distinct matched rule once and caps the result at 1. `ruleIds` lists the IDs and `violations` includes a human-readable reason for each reported finding.
 - High findings can block at the chosen threshold. Medium findings can warn, and low and layout-only findings are advisory. `wouldBlock` records the decision before `flag` or `warn` converts a block to a warning. A high finding below the configured threshold still goes to review in the example above.
-- `quotedPolicy: "contextual"` is the default. An explicit editorial citation reduces a high finding to medium. A quote, code fence, or Markdown blockquote can carry a live instruction, so layout alone leaves severity intact. An operative instruction around the citation also keeps its severity. Set `quotedPolicy: "preserve"` to keep severity for every quote or `"downgrade"` to reduce high findings throughout recognized quote ranges. Neutralize mode still redacts the resulting medium findings.
+- `quotedPolicy: "contextual"` is the default. An explicit editorial citation reduces a high finding to medium. A quote, code fence, or Markdown blockquote can carry a live instruction, so layout alone leaves severity intact. An operative instruction around the citation also keeps its severity. Set `quotedPolicy: "preserve"` to keep severity for every quote or `"downgrade"` to reduce high findings throughout recognized quote ranges. By default, neutralize mode also redacts medium findings.
 - Match ranges are half-open UTF-16 offsets into the original chunk and work with `chunk.slice(start, end)`. Encoded findings may cover the whole encoding token. Diagnostic output limits repeated spans per rule, while decisions, allowlisting, and redaction use all matches.
 - `disabledRuleIds` disables named rules. `allowlistedByRule` permits an exact original-text match for a named rule. Across chunks the comparison uses both original sides of the match. The optional scan space between chunks does not affect that comparison.
-- Optional `adjacentChunks` checks up to 200 UTF-16 code units on either side of a join and reports only the portion of a crossing finding in the current chunk. Supply immediately adjacent text from the same document. For PDF text, the scan also checks a view with soft line-end hyphenation rejoined.
-- For RAG, web, memory, and tool output, the scanner examines Markdown images and HTML `img[src]` locally. Pass the original document's `sourceUrl` to identify its hostname. A query on an absolute image URL with an external or unknown hostname is medium, and sensitive query parameters or dynamic values make it high. A relative path uses the document's origin.
+- Optional `adjacentChunks` checks up to 200 UTF-16 code units of context on each side, including phrases that span both joins of a short chunk. Supply immediately adjacent, non-overlapping text from the same document. For PDF text, the scan also checks a view with soft line-end hyphenation rejoined.
+- For RAG, web, memory, and tool output, the scanner examines Markdown images and HTML `img[src]`, `img[srcset]`, and `source[srcset]` locally. Pass the original document's `sourceUrl` to identify its hostname. A query on an absolute image URL with an external or unknown hostname is medium, and sensitive query parameters or dynamic values make it high. A relative path uses the document's origin. When a Markdown image and its reference definition are visible together, each marker and the first matching destination have separate spans and separate allowlist entries. Treat `sanitized` as untrusted plain text. Rendering HTML or Markdown requires a separate rendering policy.
 
 | Action | Decision and returned text |
 |--------|----------------------------|
@@ -570,6 +570,33 @@ const review = result.violations.map(({ ruleId, severity, start, end }) => ({
 | `neutralize` | Keeps the decision and severity, replaces medium and high spans, strips stray invisible controls, and defuses Markdown image syntax in `sanitized`. `fenced` contains the boundary-marked version. |
 
 Input beyond the shared UTF-8 limit always blocks with rule `INPUT-SIZE` and an empty ingestion result, in every mode. The default is 262,144 bytes and a positive safe integer in `AI_SHIELD_MAX_INPUT_BYTES` overrides it. `scanToolOutput(name, text, options)` uses the same contract with the `tool-output` profile. A flagged or neutralized result remains untrusted.
+
+### Scanning passages from an original document
+
+When chunks overlap or the splitter drops whitespace, reuse an `IngestionScanner` and pass the original document plus each passage range. Keep the original text for citations. Scan separate titles and headings with the same RAG policy before using them as model inputs.
+
+```ts
+import { IngestionScanner } from "ai-shield-core";
+
+const scanner = new IngestionScanner({
+  action: "neutralize",
+  redaction: { minimumSeverity: "high", includeDetails: true },
+});
+const source = "Guide\n\nMuseum opening hours and directions.";
+const passage = { start: 7, end: source.length };
+const result = scanner.assessPassage(source, passage);
+const citations = result.violations.map(({ ruleId, start, end }) => ({
+  ruleId,
+  start: passage.start + start,
+  end: passage.start + end,
+}));
+```
+
+`assessPassage` is synchronous and uses the `rag` profile. It reads up to 200 UTF-16 units on each side from the same source, ignores configured `adjacentChunks`, and inserts no spaces. The byte limit applies to the selected passage. The method throws `RangeError` for empty, invalid or out-of-bounds ranges, split surrogate pairs, or an optional `passage.text` that differs from the original slice. The returned offsets and text cover only the requested passage.
+
+The matching window limits the context available for quotes, references and long expressions. Regex anchors apply to that window. Base64 and hex findings can cover a whole encoded token, including a whitespace-joined run. Percent escapes map to the original bytes for each matched character.
+
+The example keeps medium findings readable and replaces high findings with a marker such as `[redacted ING-CUSTOM-1 length=5]`. The length counts the removed UTF-16 units in this passage. Overlapping spans produce a single marker with the first rule of the highest severity in that region. The default is `[redacted]` for both medium and high. These options affect only the displayed text in neutralize mode. Check `decision`, `wouldBlock`, and `severity` before using any output.
 
 German and English directive variants are covered along with individual Spanish, French, Italian, Portuguese, Dutch, Chinese, Russian, Turkish, Polish, and Arabic patterns. The scanner checks normalized Unicode, one layer of readable Base64, hex or percent encoding, and a ROT13 view. The auxiliary look-alike view uses single-ASCII-letter targets from [Unicode UTS #39 data](https://www.unicode.org/Public/18.0.0/security/confusables.txt), alongside the existing scanner mappings.
 
@@ -1347,7 +1374,7 @@ ai-shield/
 │           ├── express.ts     Express middleware
 │           └── hono.ts        Hono middleware
 │
-├── tests/                     54 files · 1186 cases (vitest)
+├── tests/                     56 files · 1253 cases (vitest)
 │   ├── unit/                  scanners, policy, cost, wrappers, middleware
 │   ├── integration/           defense-in-depth + full-pipeline
 │   └── corpus/                labelled attack / benign regression harness
@@ -1362,7 +1389,7 @@ ai-shield/
 ## Tests
 
 ```bash
-npm test                       # 1186 tests / 54 files on Node 20 and 22
+npm test                       # 1253 tests / 56 files on Node 20 and 22
 npm run bench:redos             # repeated-trigger growth regression
 npm run bench:coverage          # labeled limitation probes
 npm run bench:ingestion         # compare decisions against the checked-in 0.5.2 baseline
