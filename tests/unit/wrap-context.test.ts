@@ -505,6 +505,33 @@ describe("neutralizeIngestedText()", () => {
     ).toBe("Café\tAB\r\n日本語");
   });
 
+  it("preserves emoji ZWJ clusters, emoji variation, and the RGI subdivision flags", () => {
+    const emoji = "👩‍👩‍👦‍👦 🧑🏽‍💻 👩‍❤️‍👩 ☀\uFE0E ☀\uFE0F 1\uFE0F\u20E3";
+    const england = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    const scotland = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+    const wales = "🏴\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}";
+    const original = [emoji, england, scotland, wales].join(" ");
+    expect(neutralizeIngestedText(original)).toBe(original);
+    expect(neutralizeIngestedText(england + "\u{E0061}!")).toBe(england + "!");
+  });
+
+  it("preserves Persian word forms and Indic consonant shaping", () => {
+    const original =
+      "نامه\u200Cای द्\u200Dयो ग्\u200D ଙ\u200D୍କ ദൃക്\u200Cസാക്ഷി ශ්\u200Dරී ලංකා";
+    expect(neutralizeIngestedText(original)).toBe(original);
+
+    const prompt = assemblePrompt(wrapContext({ retrieved: [original] }));
+    expect(prompt).toContain(original);
+  });
+
+  it("drops stray joiners, variation selectors, and unrecognized flag tags", () => {
+    expect(
+      neutralizeIngestedText(
+        "tea\u200Ccup \u200Dleaf A\uFE0F 🏴\u{E0063}\u{E0061}\u{E007F}",
+      ),
+    ).toBe("teacup leaf A 🏴");
+  });
+
   it("escapes inline, full reference, collapsed reference, and shortcut image openers", () => {
     const original =
       "![figure](figure.svg) ![key][ref] ![key][] ![key]\n[ref]: figure.svg";
