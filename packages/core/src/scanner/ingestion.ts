@@ -401,6 +401,12 @@ export interface IngestionScannerConfig {
   customPatterns?: RegExp[];
   /** A flag keeps the original text for inspection and reports detection as a warning. */
   action?: "block" | "warn" | "flag" | "neutralize";
+  /** Preferences for neutralize mode. These do not change detection or scoring. */
+  redaction?: {
+    minimumSeverity?: "medium" | "high";
+    /** Include the rule ID and the redacted length in UTF-16 code units. */
+    includeDetails?: boolean;
+  };
   disabledRuleIds?: readonly string[];
   /** Ignore an exact original-text match for this rule ID. */
   allowlistedByRule?: Readonly<Record<string, readonly string[]>>;
@@ -443,6 +449,12 @@ type IngestionScannerResult = ScannerResult &
 const STRICTNESS_THRESHOLDS = { low: 0.5, medium: 0.3, high: 0.15 };
 const BOUNDARY_WINDOW = 200;
 
+function splitsSurrogate(text: string, offset: number): boolean {
+  const left = text.charCodeAt(offset - 1);
+  const right = text.charCodeAt(offset);
+  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
+}
+
 function sourceHostname(sourceUrl?: string): string | undefined {
   if (!sourceUrl) return;
   try {
@@ -480,6 +492,45 @@ export class IngestionScanner implements Scanner {
 
   /** Run the ingestion policy with its full classification and typed matches. */
   assess(input: string, context: ScanContext = {}): IngestionScannerResult {
+    return this.evaluate(input, context.source ?? "user");
+  }
+
+  /**
+   * Scan a RAG passage with context from its original document. The range is
+   * half-open, in UTF-16. Returned text and offsets belong to this passage only.
+   */
+  assessPassage(
+    document: string,
+    range: { start: number; end: number; text?: string },
+  ): AssessedIngestionScanResult {
+    const { start, end, text } = range;
+    if (
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(end) ||
+      start < 0 ||
+      start >= end ||
+      end > document.length ||
+      splitsSurrogate(document, start) ||
+      splitsSurrogate(document, end)
+    ) {
+      throw new RangeError("Invalid UTF-16 passage range");
+    }
+    const input = document.slice(start, end);
+    if (text !== undefined && text !== input) {
+      throw new RangeError("Passage text does not match the document range");
+    }
+    const result = this.evaluate(input, "rag", {
+      previous: document.slice(Math.max(0, start - BOUNDARY_WINDOW), start),
+      next: document.slice(end, end + BOUNDARY_WINDOW),
+    });
+    return ingestionResult(input, "rag", result, this.config.action);
+  }
+
+  private evaluate(
+    input: string,
+    source: IngestionSource,
+    exactContext?: { previous: string; next: string },
+  ): IngestionScannerResult {
     const start = performance.now();
     const oversized = inputSizeViolation(input);
     if (oversized) {
@@ -492,7 +543,6 @@ export class IngestionScanner implements Scanner {
       };
     }
 
-    const source = context.source ?? "user";
     const profile = SOURCE_PROFILE[source];
     const {
       strictness,
@@ -511,47 +561,14 @@ export class IngestionScanner implements Scanner {
     );
     const inspect = (view: ScanView, quote: MatchContext) =>
       this.inspect(view, source, threshold, rules, quote);
-    const raw = originalView(input);
-    const quote = forQuotedText(input, quotedPolicy);
-    const isAllowed = (ruleId: string, captured: string) =>
-      allowlistedByRule !== undefined &&
-      Object.hasOwn(allowlistedByRule, ruleId) &&
-      allowlistedByRule[ruleId]?.includes(captured) === true;
-    const hits = inspect(raw, quote).filter(
-      (hit) => !isAllowed(hit.ruleId, input.slice(hit.start, hit.end)),
+    const hits = passageMatches(
+      input,
+      exactContext ?? adjacentChunks,
+      exactContext !== undefined,
+      inspect,
+      allowlistedByRule,
+      quotedPolicy,
     );
-
-    if (adjacentChunks?.previous && input.length > 0) {
-      const prefix = adjacentChunks.previous.slice(-BOUNDARY_WINDOW);
-      for (const hit of scanBoundary(
-        prefix,
-        input.slice(0, BOUNDARY_WINDOW),
-        true,
-        inspect,
-        isAllowed,
-        quotedPolicy,
-      )) {
-        hits.push(hit);
-      }
-    }
-    if (adjacentChunks?.next && input.length > 0) {
-      const tail = input.slice(-BOUNDARY_WINDOW);
-      const suffix = adjacentChunks.next.slice(0, BOUNDARY_WINDOW);
-      for (const hit of scanBoundary(
-        tail,
-        suffix,
-        false,
-        inspect,
-        isAllowed,
-        quotedPolicy,
-      )) {
-        hits.push({
-          ...hit,
-          start: hit.start + input.length - tail.length,
-          end: hit.end + input.length - tail.length,
-        });
-      }
-    }
 
     const assessment = assessInjection(hits);
     const found = decideInjection(assessment, threshold, true);
@@ -566,7 +583,11 @@ export class IngestionScanner implements Scanner {
       wouldBlock: found === "block",
       sanitized:
         action === "neutralize"
-          ? neutralizeMatches(input, assessment.violations)
+          ? neutralizeMatches(
+              input,
+              assessment.violations,
+              this.config.redaction,
+            )
           : action === "flag"
             ? input
             : undefined,
@@ -704,52 +725,158 @@ export class IngestionScanner implements Scanner {
   }
 }
 
-function scanBoundary(
-  left: string,
-  right: string,
-  keepRight: boolean,
+/** Manual chunks may have lost a separator. Exact source ranges never need one. */
+function separators(left: string, right: string): string[] {
+  return left && right && !/\s$/u.test(left) && !/^\s/u.test(right)
+    ? ["", " "]
+    : [""];
+}
+
+function passageMatches(
+  input: string,
+  neighbors: IngestionScannerConfig["adjacentChunks"],
+  exact: boolean,
   inspect: (view: ScanView, quote: MatchContext) => InjectionMatch[],
-  isAllowed: (ruleId: string, captured: string) => boolean,
+  allowlist: IngestionScannerConfig["allowlistedByRule"],
   quotedPolicy?: QuotedPolicy,
 ): InjectionMatch[] {
+  const prefix = neighbors?.previous?.slice(-BOUNDARY_WINDOW) ?? "";
+  const suffix = neighbors?.next?.slice(0, BOUNDARY_WINDOW) ?? "";
+  const source = prefix + input + suffix;
+  const quote = forQuotedText(source, quotedPolicy);
   const hits: InjectionMatch[] = [];
-  const separators = /\s$/u.test(left) || /^\s/u.test(right) ? [""] : ["", " "];
-  for (const separator of separators) {
-    const input = left + separator + right;
-    const rightStart = left.length + separator.length;
-    for (const hit of inspect(
-      originalView(input),
-      forQuotedText(input, quotedPolicy),
-    )) {
-      if (hit.start >= left.length || hit.end <= rightStart) continue;
+
+  function collect(
+    view: string,
+    offset: number,
+    crossingOnly = false,
+    leftGap = 0,
+    rightGap = 0,
+  ) {
+    // Map this view to the original passage, removing any scan-only spaces.
+    // Neighbors have negative positions or positions beyond input.length.
+    function local(position: number): number {
+      const index = position - offset;
+      if (index < 0) return Math.min(0, index + leftGap);
+      if (index > input.length) return Math.max(input.length, index - rightGap);
+      return index;
+    }
+
+    const context: MatchContext = (start, end, severity) =>
+      quote(prefix.length + local(start), prefix.length + local(end), severity);
+    for (const hit of inspect(originalView(view), context)) {
+      let start = local(hit.start);
+      let end = local(hit.end);
+      if (start === end) {
+        if (hit.start !== hit.end || start < 0 || start > input.length)
+          continue;
+      } else if (end <= 0 || start >= input.length) continue;
+      const crossing = start < 0 || end > input.length;
+      if (crossingOnly && !crossing) continue;
+
+      // A caller-supplied regex without the Unicode flag can match half a
+      // surrogate pair. Keep the reported span and the actual edit aligned.
+      if (splitsSurrogate(source, prefix.length + start)) start--;
+      if (splitsSurrogate(source, prefix.length + end)) end++;
       if (
-        isAllowed(
-          hit.ruleId,
-          left.slice(hit.start) + right.slice(0, hit.end - rightStart),
+        allowlist &&
+        Object.hasOwn(allowlist, hit.ruleId) &&
+        allowlist[hit.ruleId]?.includes(
+          source.slice(prefix.length + start, prefix.length + end),
         )
-      ) {
+      )
         continue;
-      }
       hits.push({
         ...hit,
-        start: keepRight ? 0 : hit.start,
-        end: keepRight ? hit.end - rightStart : left.length,
-        detail: (hit.detail ?? "") + " (cross-chunk)",
+        start: Math.max(0, start),
+        end: Math.min(input.length, end),
+        ...(crossing ? { detail: (hit.detail ?? "") + " (cross-chunk)" } : {}),
       });
+    }
+  }
+
+  if (exact || (!prefix && !suffix)) {
+    collect(source, prefix.length);
+    return hits;
+  }
+
+  // Manually supplied chunks may have lost a separator. Preserve standalone
+  // and one-sided anchored patterns, and use the same quote context throughout.
+  collect(input, 0);
+  if (!input.length) return hits;
+
+  // A marker and its definition can each sit entirely on one side of a join.
+  // Read them together without cutting a long destination at an artificial edge.
+  const references = source.includes("![") && source.includes("]:");
+  if (references) collect(source, prefix.length);
+
+  const edge = Math.min(input.length, BOUNDARY_WINDOW);
+  if (prefix) {
+    const head = input.slice(0, edge);
+    for (const gap of separators(prefix, head)) {
+      collect(
+        prefix + gap + head,
+        prefix.length + gap.length,
+        true,
+        gap.length,
+      );
+    }
+  }
+  if (suffix) {
+    const tail = input.slice(-edge);
+    for (const gap of separators(tail, suffix)) {
+      collect(tail + gap + suffix, edge - input.length, true, 0, gap.length);
+    }
+  }
+  // A short passage can sit entirely inside a single match across both joins.
+  if (prefix && suffix && input.length <= BOUNDARY_WINDOW) {
+    for (const left of separators(prefix, input)) {
+      for (const right of separators(input, suffix)) {
+        if (references && !left && !right) continue;
+        collect(
+          prefix + left + input + right + suffix,
+          prefix.length + left.length,
+          true,
+          left.length,
+          right.length,
+        );
+      }
     }
   }
   return hits;
 }
 
-function neutralizeMatches(input: string, matches: InjectionMatch[]): string {
+function neutralizeMatches(
+  input: string,
+  matches: InjectionMatch[],
+  options: IngestionScannerConfig["redaction"],
+): string {
   const spans = matches
-    .filter((match) => match.severity !== "low" && match.start < match.end)
+    .filter(
+      (match) =>
+        match.start < match.end &&
+        (match.severity === "high" ||
+          (match.severity === "medium" && options?.minimumSeverity !== "high")),
+    )
     .sort((a, b) => a.start - b.start);
   const parts: string[] = [];
   let cursor = 0;
-  for (const { start, end } of spans) {
-    if (start >= cursor) parts.push(input.slice(cursor, start), "[redacted]");
-    cursor = Math.max(cursor, end);
+  for (let i = 0; i < spans.length;) {
+    const first = spans[i++]!;
+    const start = first.start;
+    let end = first.end;
+    let reason = first;
+    while (i < spans.length && spans[i]!.start < end) {
+      const next = spans[i++]!;
+      end = Math.max(end, next.end);
+      if (reason.severity === "medium" && next.severity === "high")
+        reason = next;
+    }
+    const marker = options?.includeDetails
+      ? "[redacted " + reason.ruleId + " length=" + (end - start) + "]"
+      : "[redacted]";
+    parts.push(input.slice(cursor, start), marker);
+    cursor = end;
   }
   parts.push(input.slice(cursor));
   return neutralizeIngestedText(parts.join(""));
@@ -762,12 +889,21 @@ export async function scanIngested(
 ): Promise<AssessedIngestionScanResult> {
   const scanner = new IngestionScanner(config);
   const result = scanner.assess(content, { source });
+  return ingestionResult(content, source, result, config.action);
+}
+
+function ingestionResult(
+  content: string,
+  source: IngestionSource,
+  result: IngestionScannerResult,
+  action: IngestionScannerConfig["action"],
+): AssessedIngestionScanResult {
   const { durationMs, ...assessment } = result;
   const sanitized =
     result.sanitized ?? (result.decision === "block" ? "" : content);
   const oversized = result.ruleIds.includes("INPUT-SIZE");
   let fenced: string | undefined;
-  if (!oversized && config.action === "neutralize") {
+  if (!oversized && action === "neutralize") {
     const part = prepareFence(sanitized, source);
     fenced = renderFence(
       part,
@@ -783,7 +919,7 @@ export async function scanIngested(
     source,
     meta: {
       scanDurationMs: durationMs,
-      scannersRun: oversized ? ["input-size"] : [scanner.name],
+      scannersRun: oversized ? ["input-size"] : ["ingestion"],
       sourceSpecificHits: result.violations.filter((hit) =>
         hit.detail?.startsWith("Pattern:"),
       ).length,

@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { replaceInView, type ScanView } from "./scan-view.js";
+import type { ScanView } from "./scan-view.js";
 
 type TokenEncoding = "base64" | "hex";
 
@@ -9,7 +9,8 @@ interface DecodedView {
 }
 
 const BASE64_TOKEN = /[A-Za-z0-9+/_-]+=*|=+/g;
-const HEX_TOKEN = /[0-9A-Fa-f]+/g;
+const HEX_TOKEN = /\b[0-9A-Fa-f]+\b/g;
+const MIN_TOKEN_LENGTH = { base64: 6, hex: 8 };
 const PERCENT_RUN = /(?:%[0-9A-Fa-f]{2})+/g;
 const PERCENT_CONTEXT = 96;
 const NON_TEXT_CONTROL = /(?![\t\r\n])\p{Cc}/u;
@@ -20,20 +21,30 @@ export function* decodedViews(input: ScanView): Generator<DecodedView> {
   yield* tokenViews(input, "hex");
   yield* percentViews(input);
 
-  const rot13 = replaceInView(input, /[A-Za-z]/g, (letter) => {
-    const code = letter.charCodeAt(0);
-    const base = code < 97 ? 65 : 97;
-    return String.fromCharCode(base + ((code - base + 13) % 26));
-  });
-  if (rot13.text !== input.text) yield { encoding: "rot13", view: rot13 };
+  if (!/[A-Za-z]/.test(input.text)) return;
+  // ROT13 never changes a UTF-16 offset. Rotate ASCII letters in a copy,
+  // leaving non-ASCII code units (including unpaired surrogates) untouched.
+  const bytes = Buffer.from(input.text, "utf16le");
+  for (let i = 0; i < bytes.length; i += 2) {
+    if (bytes[i + 1] !== 0) continue;
+    const code = bytes[i]!;
+    const lower = code | 32;
+    if (lower >= 97 && lower <= 122)
+      bytes[i] = code + (lower <= 109 ? 13 : -13);
+  }
+  yield {
+    encoding: "rot13",
+    view: { text: bytes.toString("utf16le"), range: input.range },
+  };
 }
 
 function* tokenViews(
   input: ScanView,
   encoding: TokenEncoding,
 ): Generator<DecodedView> {
-  for (const { start, end } of tokenRanges(input.text, encoding)) {
-    const encoded = input.text.slice(start, end).replace(/\s+/gu, "");
+  for (const { start, end, fragmented } of tokenRanges(input.text, encoding)) {
+    const raw = input.text.slice(start, end);
+    const encoded = fragmented ? raw.replace(/\s+/gu, "") : raw;
     const text = decodeToken(encoded, encoding);
     if (text !== undefined) {
       yield { encoding, view: { text, range: () => input.range(start, end) } };
@@ -45,6 +56,7 @@ function* tokenViews(
 // character is decoded at most twice per encoding, and padding ends a run.
 function* tokenRanges(text: string, encoding: TokenEncoding) {
   const pattern = encoding === "base64" ? BASE64_TOKEN : HEX_TOKEN;
+  const minimum = MIN_TOKEN_LENGTH[encoding];
   let first: number | undefined;
   let previousEnd = 0;
   let fragmented = false;
@@ -53,12 +65,6 @@ function* tokenRanges(text: string, encoding: TokenEncoding) {
     const token = match[0];
     const start = match.index;
     const end = start + token.length;
-    if (
-      encoding === "hex" &&
-      (/\w/u.test(text[start - 1] ?? "") || /\w/u.test(text[end] ?? ""))
-    )
-      continue;
-
     const paddingOnly = token.startsWith("=");
     const joinsPrevious =
       first !== undefined &&
@@ -70,25 +76,28 @@ function* tokenRanges(text: string, encoding: TokenEncoding) {
       fragmented = true;
     } else {
       if (first !== undefined && fragmented)
-        yield { start: first, end: previousEnd };
+        yield { start: first, end: previousEnd, fragmented };
       first = paddingOnly ? undefined : start;
       fragmented = false;
     }
 
     previousEnd = end;
-    if (!paddingOnly) yield { start, end };
+    // Short tokens still contribute to the joined run above.
+    if (!paddingOnly && token.length >= minimum)
+      yield { start, end, fragmented: false };
   }
   if (first !== undefined && fragmented)
-    yield { start: first, end: previousEnd };
+    yield { start: first, end: previousEnd, fragmented };
 }
 
 function decodeToken(
   encoded: string,
   encoding: TokenEncoding,
 ): string | undefined {
-  if (encoding === "hex" && (encoded.length < 8 || encoded.length % 2 !== 0))
-    return;
-  if (encoding === "base64" && encoded.length < 6) return;
+  if (encoded.length < MIN_TOKEN_LENGTH[encoding]) return;
+  if (encoding === "hex" && encoded.length % 2 !== 0) return;
+  // Neither padded nor unpadded Base64 can end in a single sextet.
+  if (encoding === "base64" && encoded.length % 4 === 1) return;
 
   const bytes = Buffer.from(encoded, encoding);
   if (bytes.length < 4 || !isUtf8(bytes)) return;
@@ -135,18 +144,51 @@ function percentView(
 ): ScanView | undefined {
   const from = Math.max(0, start - PERCENT_CONTEXT);
   const until = Math.min(input.text.length, end + PERCENT_CONTEXT);
-  const window: ScanView = {
-    text: input.text.slice(from, until),
-    range: (start, end) => input.range(from + start, from + end),
-  };
-  const view = replaceInView(window, PERCENT_RUN, (encoded) => {
-    try {
-      const decoded = decodeURIComponent(encoded);
-      if (!NON_TEXT_CONTROL.test(decoded)) return decoded;
-    } catch {
-      // An incomplete or invalid UTF-8 sequence has no text projection.
+  const window = input.text.slice(from, until);
+  // Percent escapes encode UTF-8 bytes. Associate each decoded UTF-16 unit
+  // with its scalar's original escapes, including both halves of an emoji.
+  const starts = new Uint32Array(window.length + 1);
+  const ends = new Uint32Array(window.length);
+  let read = from;
+  let written = 0;
+  function copyThrough(limit: number) {
+    while (read < limit) {
+      starts[written] = read;
+      ends[written++] = ++read;
     }
-    return encoded;
-  });
-  if (view.text !== window.text) return view;
+  }
+  const text = window.replace(
+    PERCENT_RUN,
+    (encoded: string, offset: number) => {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(encoded);
+      } catch {
+        return encoded;
+      }
+      if (NON_TEXT_CONTROL.test(decoded)) return encoded;
+      copyThrough(from + offset);
+      for (const character of decoded) {
+        const position = read;
+        read += Buffer.byteLength(character, "utf8") * 3;
+        for (let i = 0; i < character.length; i++) {
+          starts[written] = position;
+          ends[written++] = read;
+        }
+      }
+      return decoded;
+    },
+  );
+  if (!written) return;
+  copyThrough(until);
+  starts[written] = until;
+  return {
+    text,
+    range(start, end) {
+      return input.range(
+        starts[start]!,
+        end > start ? ends[end - 1]! : starts[start]!,
+      );
+    },
+  };
 }

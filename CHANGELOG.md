@@ -15,10 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Scanner and context
 
+- `IngestionScanner.assessPassage(document, { start, end, text? })` checks a passage in its original RAG source, including overlapping ranges. Offsets and output stay local to the passage. Manual chunk scans can now use both neighbors for short passages and quotation context.
+- In neutralize mode, set `redaction.minimumSeverity` to `"high"` to retain medium findings or `redaction.includeDetails` to include rule IDs and UTF-16 lengths in replacement markers. Defaults stay unchanged. Repeated control characters and transcript turns now have separate spans. Percent-encoded matches leave adjacent characters intact.
+- The scanner skips unnecessary token decodes, sorts and regex allocations when scanning repeated passages. No result or document cache is required.
 - Ingestion reports low, medium, and high severity, one score per distinct rule, matched rule IDs, and original UTF-16 ranges. `wouldBlock` carries the decision before flagging or warning preserves the original text. Neutralize mode redacts affected spans and defuses Markdown images while preserving the original decision. Contextual Unicode cleanup retains emoji and shaping joiners.
 - German directive detection accepts more positions and formulations and keeps negated instructions and descriptive text available. The catalog adds English paraphrases, environmental or credential requests, assistant notes, memory directives, and selected Turkish, Polish, and Arabic forms.
 - The default citation policy reduces high findings in editorial context to medium. Directives in quotes, blockquotes, and code fences retain their severity when the surrounding prose directs the assistant to act.
-- Ingestion inspects static Markdown image and HTML `img[src]` URLs, associated query parameters, and content in common hidden markup. Use `sourceUrl` to identify the document's hostname.
+- Ingestion inspects static Markdown images, HTML image sources and `srcset` candidates, associated query parameters, and content in common hidden markup. Referenced Markdown image markers and their destinations have separate findings. Use `sourceUrl` to identify the document's hostname.
 - `assemblePrompt()` drops blocked segments by default and escapes embedded text and labels inside a per-call random boundary. `requireScan: true` also requires a complete matching scan. Set `strictMode: false` where audit output must retain blocked text. Consumers parsing the old fixed fences must migrate to the dynamic boundaries.
 - Refresh the audited lockfile and add the GitHub Actions workflow for publishing the eight matching workspace versions with npm provenance. A candidate tag keeps the previous default release available until all eight archives have passed registry verification.
 

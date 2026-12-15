@@ -66,6 +66,7 @@ export function replaceInView(
 }
 
 const globalPatterns = new WeakMap<RegExp, RegExp>();
+const noMatches = "".matchAll(/./g);
 
 /** Match from the beginning without mutating a caller's stateful pattern. */
 export function allMatches(text: string, pattern: RegExp) {
@@ -75,5 +76,9 @@ export function allMatches(text: string, pattern: RegExp) {
     global = new RegExp(pattern.source, flags);
     globalPatterns.set(pattern, global);
   }
+  // Most rules miss. Avoid cloning their regex and allocating an iterator
+  // on every miss. A hit still gets an independent, zero-based iterator.
+  if (!global.test(text)) return noMatches;
+  global.lastIndex = 0;
   return text.matchAll(global);
 }

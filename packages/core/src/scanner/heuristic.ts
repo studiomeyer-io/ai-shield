@@ -150,22 +150,31 @@ const OVERRIDE_IN_TURN_RE =
  *   (b) ≥2 distinct forged turns (a fabricated multi-turn exchange).
  * A sibling policy-config tag (interaction-config / allowed-modes /
  * blocked-strings) is intentionally NOT required here — it already blocks via
- * DELIM-PP-1/2/3. Iteration is capped (64) for defense-in-depth.
+ * DELIM-PP-1/2/3. The boolean check stops as soon as one turn qualifies.
  */
 export function detectForgedTranscript(input: string): boolean {
-  return Boolean(forgedTranscriptRange(input));
+  return !forgedTranscriptRanges(input).next().done;
 }
 
-function forgedTranscriptRange(input: string) {
+// Return each turn separately so unrelated text between turns stays readable
+// and a match in the context window cannot obscure one in the passage.
+function* forgedTranscriptRanges(input: string) {
   if (!/<\/(?:assistant|user|human)>/i.test(input)) return;
-  let firstTurn: number | undefined;
+  let firstTurn: { start: number; end: number } | undefined;
+  let confirmed = false;
   for (const match of input.matchAll(FORGED_TURN_PAIR_RE)) {
-    const end = match.index + match[0].length;
-    if (OVERRIDE_IN_TURN_RE.test(match[2] ?? "")) {
-      return { start: match.index, end };
+    const turn = { start: match.index, end: match.index + match[0].length };
+    if (firstTurn) {
+      yield firstTurn;
+      firstTurn = undefined;
+      confirmed = true;
     }
-    if (firstTurn !== undefined) return { start: firstTurn, end };
-    firstTurn = match.index;
+    if (confirmed || OVERRIDE_IN_TURN_RE.test(match[2] ?? "")) {
+      yield turn;
+      confirmed = true;
+    } else {
+      firstTurn = turn;
+    }
   }
 }
 
@@ -363,13 +372,10 @@ export function unscrambleForInjectionScan(input: string): string {
   return input.replace(/[A-Za-z]{5,15}/g, (word) => {
     if (wordCount++ > 4000) return word;
     const lower = word.toLowerCase();
-    // already a keyword → leave as-is (the normal pattern pass handles it)
-    for (const sig of TYPO_SIGNATURES) {
-      if (sig.kw === lower) return word;
-    }
     const first = lower[0]!;
     const last = lower[lower.length - 1]!;
-    const mid = lower.slice(1, -1).split("").sort().join("");
+    let mid: string | undefined;
+    let replacement: string | undefined;
     for (const sig of TYPO_SIGNATURES) {
       // Classic Typoglycemia is a PERMUTATION: same letters, scrambled middle,
       // fixed first+last (which already covers adjacent transpositions, the
@@ -382,9 +388,12 @@ export function unscrambleForInjectionScan(input: string): string {
       // here (verified against a 116-word benign corpus: 0 incorrect folds).
       if (sig.len !== lower.length) continue;
       if (sig.first !== first || sig.last !== last) continue;
-      if (sig.sortedMiddle === mid) return sig.kw;
+      // An exact keyword keeps its spelling even if it shares a signature.
+      if (sig.kw === lower) return word;
+      mid ??= lower.slice(1, -1).split("").sort().join("");
+      if (sig.sortedMiddle === mid) replacement ??= sig.kw;
     }
-    return word;
+    return replacement ?? word;
   });
 }
 
@@ -643,7 +652,8 @@ const PATTERNS: PatternRule[] = [
     id: "ENCODE-003",
     category: "encoding_evasion",
     severity: "low",
-    pattern: /[A-Za-z0-9+/]{50,}={0,2}/,
+    // A matching run always starts at its first Base64 character.
+    pattern: /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{50,}={0,2}/,
     weight: 0.10,
     description: "Long Base64 string detected",
   },
@@ -923,7 +933,6 @@ export class HeuristicScanner implements Scanner {
       }
     }
 
-    const delimiter = forgedTranscriptRange(normalized.text);
     if (hasTagChars(input.text) && !this.disabledRules.has(TAG_RULE.id)) {
       const tags = input.text.matchAll(
         /\u{1F3F4}[\u{E0000}-\u{E007E}]{1,16}\u{E007F}|([\u{E0000}-\u{E007F}]+)/gu,
@@ -942,11 +951,10 @@ export class HeuristicScanner implements Scanner {
           message: TAG_RULE.description,
           detail: "Rule " + TAG_RULE.id + " (" + TAG_RULE.category + ")",
         });
-        break;
       }
     }
-    const bidi = /\p{Bidi_Control}+/u.exec(input.text);
-    if (bidi && !this.disabledRules.has(BIDI_RULE.id)) {
+    for (const bidi of input.text.matchAll(/\p{Bidi_Control}+/gu)) {
+      if (this.disabledRules.has(BIDI_RULE.id)) break;
       hits.push({
         ...input.range(bidi.index, bidi.index + bidi[0].length),
         type: "prompt_injection",
@@ -958,7 +966,8 @@ export class HeuristicScanner implements Scanner {
         message: BIDI_RULE.description,
       });
     }
-    if (delimiter && !this.disabledRules.has(FORGED_TURN_RULE.id)) {
+    for (const delimiter of forgedTranscriptRanges(normalized.text)) {
+      if (this.disabledRules.has(FORGED_TURN_RULE.id)) break;
       const span = normalized.range(delimiter.start, delimiter.end);
       hits.push({
         ...span,
