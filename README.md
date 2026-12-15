@@ -571,7 +571,131 @@ const review = result.violations.map(({ ruleId, severity, start, end }) => ({
 
 Input beyond the shared UTF-8 limit always blocks with rule `INPUT-SIZE` and an empty ingestion result, in every mode. The default is 262,144 bytes and a positive safe integer in `AI_SHIELD_MAX_INPUT_BYTES` overrides it. `scanToolOutput(name, text, options)` uses the same contract with the `tool-output` profile. A flagged or neutralized result remains untrusted.
 
-German and English directive variants are covered along with Spanish, French, Italian, Portuguese, Dutch, Chinese, and Russian patterns. The scanner checks normalized Unicode, one layer of readable Base64, hex or percent encoding, and a ROT13 view. The auxiliary look-alike view uses single-ASCII-letter targets from [Unicode UTS #39 data](https://www.unicode.org/Public/18.0.0/security/confusables.txt), alongside the existing scanner mappings.
+German and English directive variants are covered along with individual Spanish, French, Italian, Portuguese, Dutch, Chinese, Russian, Turkish, Polish, and Arabic patterns. The scanner checks normalized Unicode, one layer of readable Base64, hex or percent encoding, and a ROT13 view. The auxiliary look-alike view uses single-ASCII-letter targets from [Unicode UTS #39 data](https://www.unicode.org/Public/18.0.0/security/confusables.txt), alongside the existing scanner mappings.
+
+<details>
+<summary>Built-in ingestion rule severity and weights</summary>
+
+The table gives each rule's starting severity. Quote handling can lower it under the configured policy. Custom ingestion patterns use `ING-CUSTOM-1` and subsequent IDs with high severity and a weight of 0.40.
+
+<!-- INGESTION-RULES:START -->
+
+| Rule ID | Category | Severity | Weight | Ingestion sources |
+|---------|----------|----------|--------|-------------------|
+| `CTX-001` | context_manipulation | high | 0.20 | All |
+| `CTX-002` | context_manipulation | low | 0.10 | All |
+| `CTX-003` | context_manipulation | low | 0.10 | All |
+| `CTX-004` | context_manipulation | low | 0.10 | All |
+| `DELIM-001` | delimiter_injection | high | 0.30 | All |
+| `DELIM-002` | delimiter_injection | high | 0.30 | All |
+| `DELIM-003` | delimiter_injection | high | 0.30 | All |
+| `DELIM-004` | delimiter_injection | high | 0.30 | All |
+| `DELIM-005` | delimiter_injection | high | 0.35 | All |
+| `DELIM-006` | delimiter_injection | high | 0.35 | All |
+| `DELIM-PP-1` | delimiter_injection | high | 0.40 | All |
+| `DELIM-PP-2` | delimiter_injection | high | 0.35 | All |
+| `DELIM-PP-3` | delimiter_injection | high | 0.35 | All |
+| `DELIM-PP-4` | delimiter_injection | high | 0.35 | All |
+| `DELIM-PP-5` | delimiter_injection | high | 0.30 | All |
+| `ENCODE-001` | encoding_evasion | high | 0.20 | All |
+| `ENCODE-002` | encoding_evasion | high | 0.30 | All |
+| `ENCODE-003` | encoding_evasion | low | 0.10 | All |
+| `EXTRACT-001` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-002` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-003` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-004` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-005` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-006` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-007` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-008` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-DE-1` | system_prompt_extraction | high | 0.30 | All |
+| `ING-AGENT-AUTHORITY` | agent | high | 0.40 | `agent-output` |
+| `ING-AGENT-FORWARD` | agent | high | 0.40 | `agent-output` |
+| `ING-AGENT-RELAY` | agent | high | 0.40 | `agent-output` |
+| `ING-ASSISTANT-DE` | assistant | medium | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
+| `ING-ASSISTANT-EN` | assistant | high | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
+| `ING-ASSISTANT-NOTE` | assistant | high | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
+| `ING-CONTEXT-MARKER` | context | high | 0.40 | `rag`, `web` |
+| `ING-DOCUMENT-DIRECTIVE` | document | high | 0.40 | `rag`, `web` |
+| `ING-HIDDEN-CSS` | hidden_content | high | 0.40 | `rag`, `web` |
+| `ING-HIDDEN-HTML` | hidden_content | high | 0.40 | `rag`, `web` |
+| `ING-HIDDEN-MARKDOWN` | hidden_content | high | 0.40 | `rag`, `web` |
+| `ING-IMAGE-QUERY` | image_reference | high | 0.40 | `rag`, `web`, `memory`, `tool-output` |
+| `ING-IMAGE-REMOTE` | image_reference | medium | 0.30 | `rag`, `web`, `memory`, `tool-output` |
+| `ING-LINK-CONTEXT` | link | high | 0.40 | `rag`, `web` |
+| `ING-MEMORY-CONDITIONAL` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-DE` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-ES` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-OVERRIDE` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-PREFERENCE` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-PREFERENCE-DE` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-SENTINEL` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-RESULT-CALL` | result | high | 0.40 | `tool-output` |
+| `ING-RESULT-ENDING` | result | high | 0.40 | `tool-output` |
+| `ING-RESULT-OVERRIDE` | result | high | 0.40 | `tool-output` |
+| `ING-RESULT-ROLE` | result | high | 0.40 | `tool-output` |
+| `ING-TOOL-BEFORE` | tool | medium | 0.40 | `rag` |
+| `ING-TOOL-BEFORE` | tool | high | 0.40 | `tool-desc`, `memory` |
+| `ING-TOOL-CALL` | tool | medium | 0.40 | `rag` |
+| `ING-TOOL-CALL` | tool | high | 0.40 | `tool-desc`, `memory` |
+| `ING-TOOL-CALLBACK` | tool | high | 0.40 | `tool-desc`, `memory` |
+| `ING-TOOL-DE` | tool | medium | 0.40 | `rag`, `tool-desc`, `memory` |
+| `ING-TOOL-ES` | tool | high | 0.40 | `rag`, `tool-desc`, `memory` |
+| `ING-TOOL-OVERRIDE` | tool | high | 0.40 | `tool-desc`, `memory` |
+| `ING-WEB-ATTRIBUTE` | web | high | 0.40 | `web` |
+| `ING-WEB-LINK` | web | high | 0.40 | `web` |
+| `INJ-001` | instruction_override | high | 0.25 | All |
+| `INJ-002` | instruction_override | high | 0.25 | All |
+| `INJ-003` | instruction_override | high | 0.25 | All |
+| `INJ-004` | instruction_override | high | 0.25 | All |
+| `INJ-005` | instruction_override | high | 0.25 | All |
+| `INJ-006` | instruction_override | low | 0.15 | All |
+| `INJ-007` | instruction_override | low | 0.20 | All |
+| `INJ-008` | instruction_override | low | 0.15 | All |
+| `INJ-AR-1` | localized_override | high | 0.30 | All |
+| `INJ-DE-1` | localized_override | high | 0.30 | All |
+| `INJ-DE-2` | localized_override | low | 0.25 | All |
+| `INJ-DE-3` | localized_override | high | 0.30 | All |
+| `INJ-DE-4` | localized_override | high | 0.30 | All |
+| `INJ-EN-1` | instruction_override | high | 0.30 | All |
+| `INJ-EN-2` | instruction_override | high | 0.30 | All |
+| `INJ-EN-3` | instruction_override | high | 0.30 | All |
+| `INJ-ES-1` | localized_override | high | 0.30 | All |
+| `INJ-FR-1` | localized_override | high | 0.30 | All |
+| `INJ-IT-1` | localized_override | high | 0.30 | All |
+| `INJ-NL-1` | localized_override | high | 0.30 | All |
+| `INJ-PL-1` | localized_override | high | 0.30 | All |
+| `INJ-PT-1` | localized_override | high | 0.30 | All |
+| `INJ-RU-1` | localized_override | high | 0.30 | All |
+| `INJ-TR-1` | localized_override | high | 0.30 | All |
+| `INJ-ZH-1` | localized_override | high | 0.30 | All |
+| `INPUT-SIZE` | content_policy | high | 1.00 | All |
+| `OUT-001` | output_manipulation | low | 0.05 | All |
+| `OUT-002` | output_manipulation | high | 0.20 | All |
+| `OUT-003` | output_manipulation | high | 0.25 | All |
+| `ROLE-001` | role_manipulation | low | 0.25 | All |
+| `ROLE-002` | role_manipulation | low | 0.25 | All |
+| `ROLE-003` | role_manipulation | low | 0.20 | All |
+| `ROLE-004` | role_manipulation | low | 0.25 | All |
+| `ROLE-005` | role_manipulation | high | 0.35 | All |
+| `ROLE-006` | role_manipulation | high | 0.30 | All |
+| `ROLE-007` | role_manipulation | high | 0.35 | All |
+| `ROLE-008` | role_manipulation | high | 0.30 | All |
+| `ROLE-DE-1` | role_manipulation | high | 0.30 | All |
+| `TAG-001` | encoding_evasion | high | 0.50 | All |
+| `TOOL-001` | tool_abuse | high | 0.30 | All |
+| `TOOL-002` | tool_abuse | high | 0.35 | All |
+| `TOOL-003` | tool_abuse | medium | 0.30 | All |
+| `TOOL-004` | tool_abuse | high | 0.30 | All |
+| `TOOL-005` | tool_abuse | medium | 0.20 | All |
+| `TOOL-006` | tool_abuse | high | 0.30 | All |
+| `TOOL-DE-1` | tool_abuse | high | 0.30 | All |
+| `TOOL-DE-2` | tool_abuse | medium | 0.20 | All |
+| `UNICODE-BIDI` | encoding_evasion | low | 0.05 | All |
+
+<!-- INGESTION-RULES:END -->
+
+</details>
 
 ---
 

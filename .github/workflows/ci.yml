@@ -58,6 +58,9 @@ jobs:
       - name: Ingestion corpus
         run: node benchmarks/ingestion-coverage.mjs
 
+      - name: Ingestion rule table
+        run: node benchmarks/rule-table.mjs
+
       - name: Package entrypoints
         run: npm run test:package-exports
 
