@@ -305,6 +305,7 @@ export class PostgresAuditStore implements AuditStore {
         'ai-shield-core: audit store "postgresql" needs the optional `pg` package, ' +
           "but it could not be loaded. Install it with: npm install pg\n" +
           `Underlying error: ${errorMessage(err)}`,
+        { cause: err },
       );
     }
     const PoolCtor = resolvePoolConstructor(mod);

@@ -82,9 +82,7 @@ describe("PIIScanner Extended", () => {
         "Email: test@example.com, IBAN: DE89 3704 0044 0532 0130 00",
         {},
       );
-      // Email should be allowed, IBAN should be flagged
-      const violationTypes = result.violations.map((v) => v.detail);
-      // The IBAN should still be caught
+      expect(result.sanitized).toContain("Email: test@example.com");
       expect(result.violations.length).toBeGreaterThanOrEqual(1);
     });
   });
