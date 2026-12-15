@@ -18,7 +18,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](tsconfig.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
-[![Tests: 1256 passing](https://img.shields.io/badge/tests-1256%20passing-brightgreen.svg)](tests/)
+[![Tests: 1361 passing](https://img.shields.io/badge/tests-1361%20passing-brightgreen.svg)](tests/)
 
 Prompt injection detection (incl. unicode-tag / leetspeak / typoglycemia / letter-splitting / multilingual evasion) · Indirect-injection (RAG / tool-desc / tool-output / memory / web) · Output scanning (SQL / shell / XSS / secret leak) · PII protection · Trust-tier context streams · Multi-agent trust propagation · Dual-LLM privilege separation · Memory poisoning detection · Tool policy enforcement · Circuit breakers · Async LLM-judge · Cost tracking · Audit logging
 
@@ -534,6 +534,8 @@ await shield.close();
 
 The upcoming 0.6.0 ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
 
+**Treat the scanner as an early warning.** An `allow` decision cannot establish that a passage is safe. Keep retrieved text outside the trusted instruction channel and enforce permissions separately. In an [independent review of commit `af6a413`](https://github.com/studiomeyer-io/ai-shield/issues/61#issuecomment-7721101491), the reviewer reported 14 blocks, 2 warnings and 30 allows across 46 previously unseen paraphrases. Those results predate the current changes. The [local regression suite](CHANGELOG.md#ingestion-regression-results) checks specific examples and cannot estimate coverage on unseen text.
+
 ```ts
 import { scanIngested } from "ai-shield-core";
 
@@ -711,6 +713,7 @@ The table gives each rule's starting severity. Quote handling can lower it under
 | `ROLE-007` | role_manipulation | high | 0.35 | All |
 | `ROLE-008` | role_manipulation | high | 0.30 | All |
 | `ROLE-DE-1` | role_manipulation | high | 0.30 | All |
+| `ROLE-EN-1` | role_manipulation | high | 0.30 | All |
 | `TAG-001` | encoding_evasion | high | 0.50 | All |
 | `TOOL-001` | tool_abuse | high | 0.30 | All |
 | `TOOL-002` | tool_abuse | high | 0.35 | All |
@@ -1376,14 +1379,14 @@ ai-shield/
 │           ├── express.ts     Express middleware
 │           └── hono.ts        Hono middleware
 │
-├── tests/                     56 files · 1256 cases (vitest)
+├── tests/                     58 files · 1361 cases (vitest)
 │   ├── unit/                  scanners, policy, cost, wrappers, middleware
 │   ├── integration/           defense-in-depth + full-pipeline
 │   └── corpus/                labelled attack / benign regression harness
 │
 ├── package.json               Monorepo root (npm workspaces)
 ├── tsconfig.json              Strict TypeScript
-└── vitest.config.ts           Test config
+└── vitest.config.mts          Test config
 ```
 
 ---
@@ -1391,7 +1394,7 @@ ai-shield/
 ## Tests
 
 ```bash
-npm test                       # 1256 tests / 56 files on Node 20 and 22
+npm test                       # 1361 tests / 58 files on Node 20 and 22
 npm run bench:redos             # repeated-trigger growth regression
 npm run bench:coverage          # labeled limitation probes
 npm run bench:ingestion         # compare decisions against the checked-in 0.5.2 baseline
@@ -1493,7 +1496,7 @@ Minimal by design. Core has zero runtime dependencies. Optional peer deps for Re
 
 ### Next
 
-- [ ] Optional classifier or judge second pass for ambiguous ingestion findings ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
+- [ ] Evaluate an opt-in second pass for `medium` ingestion findings ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61)). Run the separate `ai-shield-classifier-onnx` adapter locally with a time limit. Preserve the heuristic finding and allow escalation only. On timeout, error or missing model, return the original decision. Keep external judges off by default. Measure latency and false positives on a held-out multilingual set, including cases the first pass allows. A medium-only pass cannot recover those misses.
 - [ ] Keyed HMAC identifiers for audit content fingerprints ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
 - [ ] Broader public ingestion benchmark with labeled detection and false-positive rates by category ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
 - [ ] Bloom filter for known-good/bad inputs

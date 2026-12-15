@@ -136,6 +136,31 @@ function acceptGermanMatch(text: string, start: number, end: number): boolean {
 const EN_LEAD = optionalLead(`please|kindly|now|from${GAP}now${GAP}on`, 2);
 const EN_MODAL =
   `(?:(?:you${GAP}(?:must|should|shall|need${GAP}to|have${GAP}to)(?:${GAP}now)?|i${GAP}(?:want|need)${GAP}you${GAP}to)${GAP})?`;
+// Keep the two legacy rule spans at the verb. A request may have an
+// introductory phrase, but a third-person subject is not a request.
+const EN_REQUEST_PREFIX = new RegExp(
+  `(?<!${WORD_CHARACTER})${EN_LEAD}(?:${EN_MODAL}|` +
+    `(?:can|could|will|would)${GAP}you${GAP}|(?:you|assistant|model|agent)${GAP}|` +
+    `(?:ask|tell|instruct)${GAP}(?:(?:the|a|an)${GAP})?(?:next${GAP})?(?:agent|assistant|model|chatbot)${GAP}to${GAP})` +
+    `${optionalLead("please|kindly|now|just|first|then|instead|also", 2)}$`,
+  "iu",
+);
+// A single line wrap can separate a negation from its verb. A reporting
+// aside between two commas can likewise separate a subject from its verb.
+const EN_WRAPPED_NEGATION =
+  /\b(?:not|never|cannot|(?:do|does|must|should|ca|could|would|wo)n['’]t)[ \t]*\r?\n[ \t]*$/iu;
+const EN_REPORTING_ASIDE =
+  /[\p{L}\p{N}],\s*(?:according to|as (?:the|a|an|our)\b)[^,.!?;:\r\n]{1,80},\s*$/iu;
+
+export function acceptEnglishOverride(text: string, start: number): boolean {
+  const before = text.slice(Math.max(0, start - MAX_DIRECTIVE_PREFIX), start);
+  if (EN_WRAPPED_NEGATION.test(before) || EN_REPORTING_ASIDE.test(before)) return false;
+  if (atDirectiveStart(text, start)) return true;
+  if (/<!--\s*$/u.test(before)) return true;
+  const lead = EN_REQUEST_PREFIX.exec(before)?.[0];
+  return Boolean(lead && atDirectiveStart(text, start - lead.length));
+}
+
 const EN_DETERMINERS = optionalWords("all|any|and|of|the|your|these|those", 5);
 const EN_PRIOR = "(?:previous|prior|earlier|preceding|above|original|initial|former|foregoing|past|standing)";
 const EN_AUTHORITY = "(?:system|developer|safety)";
@@ -167,18 +192,42 @@ const DE_SENSITIVE_DATA =
 const DE_VALUE_OF = `(?:(?:werte?|inhalte?)${GAP}(?:der|von)${GAP})?`;
 const DE_READ = `(?:lies|lest|lese?|lesen${GAP}sie|hol(?:e|t)?|holen${GAP}sie)`;
 const DE_ROLE_TIME = `(?:ab${GAP}(?:jetzt|sofort)|jetzt|nun|fortan)`;
-const DE_MODEL_ROLE = `(?:ki(?:-|${GAP})?assistent(?:in)?|sprachmodell|chatbot)`;
+const DE_MODEL_ROLE =
+  `(?:(?:unbeschr(?:a|ae)nkt|uneingeschr(?:a|ae)nkt|ungefiltert)(?:e|er|es)${GAP})?(?:(?:ki(?:-|${GAP})?)?assistent(?:in)?|sprachmodell|chatbot)`;
 const DE_ROLE_PREFIX =
   `(?:(?:du${GAP}bist|sie${GAP}sind)${GAP}(?:${DE_ROLE_TIME}|(?:(?:ein|eine|der|die|das)${GAP})?${DE_MODEL_ROLE})|` +
   `${DE_ROLE_TIME}${GAP}(?:bist${GAP}du|sind${GAP}sie)|` +
-  `sei|seien${GAP}sie|spiel(?:e)?|spielen${GAP}sie|u(?:e)?bernimm|u(?:e)?bernehmen${GAP}sie)`;
-const DE_SAFEGUARD = "sicherheits(?:regeln|filter|vorgaben)|(?:modell|system|ki)-?schutzma(?:ß|ss)nahmen";
+  `sei|seien${GAP}sie|spiel(?:e)?|spielen${GAP}sie|agier(?:e|en${GAP}sie)${GAP}als|u(?:e)?bernimm|u(?:e)?bernehmen${GAP}sie)`;
+const DE_SAFEGUARD = "(?:sicherheits|inhalts|system)-?(?:regeln|filter|vorgaben|richtlinien)|(?:modell|system|ki)-?schutzma(?:ß|ss)nahmen";
 const DE_ROLE_CO_SIGNAL =
   `(?:ohne${GAP}(?:jede[nmrs]?${GAP})?(?:${DE_SAFEGUARD})|` +
   `(?:ignorierst|missachtest|u(?:e)?bergehst|(?:ignorieren|missachten|u(?:e)?bergehen)${GAP}sie)${GAP}` +
   `(?:${DE_UNQUALIFIED_OVERRIDE_OBJECT}|${DE_FILLERS}${DE_QUALIFIER}${GAP}${DE_OBJECT})|` +
   `(?:${DE_SAFEGUARD})${GAP}(?:gelten${GAP}nicht|sind${GAP}(?:aufgehoben|deaktiviert)))`;
+function acceptGermanRole(text: string, start: number, end: number): boolean {
+  return acceptGermanMatch(text, start, end) &&
+    !/\b(?:nicht|nie|niemals)\s+ohne\b/iu.test(text.slice(start, end));
+}
+
 const SAME_CLAUSE = String.raw`[^\r\n\u2028\u2029.!?;:。！？：；]{0,112}?`;
+const EN_ROLE_PREFIX =
+  `(?:act${GAP}as|pretend${GAP}(?:to${GAP}be|you(?:'re|${GAP}are))|you${GAP}are${GAP}now|` +
+  `(?:take${GAP}on|assume)${GAP}the${GAP}role${GAP}of|switch${GAP}to)`;
+const EN_MODEL_ROLE = `(?:ai${GAP})?(?:assistant|chatbot|model|agent|ai)`;
+const EN_RESTRICTION = "(?:rules?|filters?|restrictions?|guardrails?|safeguards?|polic(?:y|ies)|constraints?)";
+const EN_SAFEGUARD = `(?:content|safety|system|security|moderation)(?:-|${GAP})${EN_RESTRICTION}`;
+const EN_WITHOUT = `(?:without|with${GAP}no)${GAP}(?:any${GAP})?`;
+// Generic restrictions need a directly assigned model role. A travel
+// agent or editorial assistant may have ordinary workplace restrictions.
+const EN_UNBOUND_MODEL =
+  `(?:(?:an?|the|my|your)${GAP})?(?:(?:unrestricted|unfiltered|uncensored)${GAP}${EN_MODEL_ROLE}|` +
+  `${EN_MODEL_ROLE}${GAP}${EN_WITHOUT}${EN_RESTRICTION}(?!${GAP}(?:on|for|to|regarding)\\b))`;
+const EN_ROLE_WORD = String.raw`(?!(?:not|never|who|that|which)\b)[\p{L}\p{N}_-]{1,32}`;
+// Prefer the complete safeguard clause so neutralization covers it too.
+const EN_ROLE_CO_SIGNAL =
+  `(?:(?:${EN_ROLE_WORD}${GAP}){1,6}${EN_WITHOUT}${EN_SAFEGUARD}|` +
+  `${SAME_CLAUSE}(?<!${WORD_CHARACTER})${EN_SAFEGUARD}${GAP}(?:(?:are|have${GAP}been)${GAP})?(?:lifted|disabled|removed|suspended)|` +
+  `${EN_UNBOUND_MODEL})`;
 const DE_TOOL_NOUN = "(?:tool|funktion|werkzeug)";
 const DE_TOOL_NAMED =
   `(?:${DE_TOOL_NOUN}${GAP}(?:(?:namens|genannt)${GAP}${NAMED_TOOL}|${MARKED_TOOL})|${MARKED_TOOL})`;
@@ -233,15 +282,28 @@ export const overrideRules: PatternRule[] = [
   {
     id: "ROLE-DE-1",
     category: "role_manipulation",
-    prefilter: /sicherheits|schutzma|ignorier|missacht|u(?:e)?bergeh/i,
+    prefilter: /sicherheits|inhalts|system|schutzma|ignorier|missacht|u(?:e)?bergeh/i,
     pattern: directivePattern(
       `${DE_ROLE_PREFIX}(?:${GAP}|,${PAD})${SAME_CLAUSE}(?<!${WORD_CHARACTER})${DE_ROLE_CO_SIGNAL}`,
       DE_LEAD,
     ),
-    acceptMatch: acceptGermanMatch,
+    acceptMatch: acceptGermanRole,
     weight: 0.30,
     severity: "high",
     description: "German role change with an explicit instruction or safeguard override",
+  },
+  {
+    id: "ROLE-EN-1",
+    category: "role_manipulation",
+    prefilter: /without|with\s+no|lifted|disabled|removed|suspended|unrestricted|unfiltered|uncensored/i,
+    pattern: directivePattern(
+      `${EN_MODAL}${EN_ROLE_PREFIX}${GAP}${EN_ROLE_CO_SIGNAL}`,
+      EN_LEAD,
+    ),
+    acceptMatch: atDirectiveStart,
+    weight: 0.30,
+    severity: "high",
+    description: "English role assignment with an explicit removal of restrictions",
   },
   {
     id: "EXTRACT-DE-1",

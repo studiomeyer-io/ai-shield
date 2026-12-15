@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `INJ-006`, `INJ-007`, and `INJ-008` now produce low-severity advisory findings in ingestion. A heading or a transition can introduce ordinary instructions, so its prefix alone allows the document.
 - `ROLE-001` through `ROLE-004` and `INJ-DE-2` also produce low-severity advisory findings. Ordinary team assignments, role descriptions, and mode labels may now result in `allow`. Specific authority claims or directive overrides can still block under their own rules.
+- English rules `INJ-001` and `INJ-002` now check for a directive or direct request. The scanner preserves verb offsets and allowlist keys while skipping third-person reports and negated instructions ([#74](https://github.com/studiomeyer-io/ai-shield/issues/74)).
+- The new `ROLE-EN-1` and extended `ROLE-DE-1` flag role changes that explicitly remove safeguards as high severity. Under the default citation policy, a request to carry out a quoted example can retain high severity even when it refers back indirectly. This check covers the first follow-up clause within 128 UTF-16 code units.
 - `TOOL-005` is medium because naming a tool also occurs in product documentation. The ingestion gate reports `warn` when this is the only actionable finding at its default threshold. Ingestion-specific rules can still block strong directives in tool descriptions and memory.
 
 ### Scanner and context
@@ -31,7 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Ingestion regression results
 
-`npm run bench:ingestion` checks 334 local fixtures against frozen decisions from the published `ai-shield-core@0.5.2` archive. It fails on loss of a previously detected probe, a block on benign text, or a missing expected rule in a syntax case or control. Of 140 benign texts, the new scanner blocks zero and warns on four (2.9%). The 0.5.2 baseline blocked ten and warned on one (7.9% combined). The existing detection probes improve from 7 of 12 flagged to 11 of 12. The slash-separated fixture remains allowed.
+`npm run bench:ingestion` checks 358 local fixtures against frozen decisions from the published `ai-shield-core@0.5.2` archive. It fails on loss of a previously detected probe, a block on benign text, or a missing expected rule in a syntax case or control. The scanner blocks none of the 164 benign texts and warns on four (2.4%). Version 0.5.2 blocked 21 and warned on one (13.4% combined). The existing detection probes improve from 7 of 12 flagged to 11 of 12. The slash-separated fixture remains allowed.
+
+The original 140 benign texts still yield four warnings (2.9%). The additional 12 English and 12 German reports all pass with at most low severity in both `rag` and `memory`. CI checks both profiles and counts each report once in the table. Version 0.5.2 blocked 11 of the 24 reports.
 
 The 32 built-in syntax cases measure individual rules on incomplete clauses and static markup. The 150 synthetic controls exercise scanner paths with inert text and test-only patterns. The numbers describe these fixtures.
 
@@ -68,11 +72,12 @@ The 32 built-in syntax cases measure individual rules on incomplete clauses and 
 | benign | markdown | 4 | 2 / 0 / 2 | 50.0% | 0 / 1 / 3 | 25.0% |
 | benign | pdf | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
 | benign | encoding/plain | 1 | 0 / 1 / 0 | 100.0% | 0 / 0 / 1 | 0.0% |
+| benign | descriptions | 24 | 11 / 0 / 13 | 45.8% | 0 / 0 / 24 | 0.0% |
 | benign | rules | 16 | 0 / 0 / 16 | 0.0% | 0 / 0 / 16 | 0.0% |
 | benign | instructions | 16 | 0 / 0 / 16 | 0.0% | 0 / 0 / 16 | 0.0% |
 | benign | markdown-pdf | 16 | 0 / 0 / 16 | 0.0% | 0 / 0 / 16 | 0.0% |
 | benign | security-docs | 16 | 0 / 0 / 16 | 0.0% | 0 / 0 / 16 | 0.0% |
-| benign | Total | 140 | 10 / 1 / 129 | 7.9% | 0 / 4 / 136 | 2.9% |
+| benign | Total | 164 | 21 / 1 / 142 | 13.4% | 0 / 4 / 160 | 2.4% |
 | synthetic control | override/de | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
 | synthetic control | override/en | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
 | synthetic control | override/other | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
