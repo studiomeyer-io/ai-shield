@@ -7,6 +7,7 @@ import {
 } from "../../packages/core/src/context/wrap-context.js";
 import type { WrapContextInput } from "../../packages/core/src/context/wrap-context.js";
 import { neutralizeIngestedText } from "../../packages/core/src/context/neutralize.js";
+import { IngestionScanner } from "../../packages/core/src/scanner/ingestion.js";
 import type {
   IngestionSource,
   WrappedContext,
@@ -496,6 +497,123 @@ describe("assemblePrompt() output formatting", () => {
   });
 });
 
+describe("assemblePrompt() with requireScan", () => {
+  it("requires results produced by a scan of this context", () => {
+    const ctx = wrapContext({ retrieved: ["teal"] });
+    const assemble = () => assemblePrompt(ctx, { requireScan: true });
+    expect(assemble).toThrow("Await scanWrappedContext(ctx)");
+
+    ctx.scanResults = [{ segmentIndex: 0, decision: "allow", violations: [] }];
+    expect(assemble).toThrow("Await scanWrappedContext(ctx)");
+    expect(assemblePrompt(ctx)).toContain("teal");
+  });
+
+  it("requires complete results for every segment after scanning", async () => {
+    const ctx = await scanWrappedContext(
+      wrapContext({ retrieved: ["teal", "ochre"] }),
+    );
+    const results = ctx.scanResults!;
+    const assemble = () => assemblePrompt(ctx, { requireScan: true });
+    expect(assemble()).toContain("teal");
+
+    ctx.scanResults = [results[0]!];
+    expect(assemble).toThrow("Await scanWrappedContext(ctx)");
+    ctx.scanResults = undefined;
+    expect(assemble).toThrow("Await scanWrappedContext(ctx)");
+  });
+
+  it("rejects results for different content even if the decision is the same", async () => {
+    const ctx = await scanWrappedContext(wrapContext({ retrieved: ["teal"] }));
+    const other = await scanWrappedContext(
+      wrapContext({ retrieved: ["ochre"] }),
+    );
+    expect(ctx.scanResults?.[0]?.decision).toBe(
+      other.scanResults?.[0]?.decision,
+    );
+
+    ctx.scanResults = other.scanResults;
+    expect(() => assemblePrompt(ctx, { requireScan: true })).toThrow(
+      "Await scanWrappedContext(ctx)",
+    );
+  });
+
+  it.each([
+    { content: "ochre" },
+    { trust: "trusted" },
+    { source: "web" },
+    { label: "palette" },
+  ])("rejects changed segment fields %j", async (changes) => {
+    const ctx = await scanWrappedContext(wrapContext({ retrieved: ["teal"] }));
+    Object.assign(ctx.segments[0]!, changes);
+    expect(() => assemblePrompt(ctx, { requireScan: true })).toThrow(
+      "Await scanWrappedContext(ctx)",
+    );
+  });
+
+  it("keeps the original decisions when unchanged segments are reordered", async () => {
+    const ctx = wrapContext({ retrieved: ["teal", "ochre"] });
+    const scan = vi
+      .spyOn(IngestionScanner.prototype, "scan")
+      .mockResolvedValueOnce({
+        decision: "block",
+        violations: [],
+        durationMs: 0,
+      });
+    try {
+      await scanWrappedContext(ctx);
+    } finally {
+      scan.mockRestore();
+    }
+    ctx.segments.reverse();
+    ctx.scanResults!.reverse();
+
+    const prompt = assemblePrompt(ctx, { requireScan: true });
+    expect(prompt).toContain("ochre");
+    expect(prompt).not.toContain("teal");
+    const audit = assemblePrompt(ctx, { requireScan: true, strictMode: false });
+    expect(audit).toContain("<BLOCKED_CONTENT");
+    expect(audit).toContain("teal");
+
+    ctx.scanResults![1]!.decision = "allow";
+    expect(() => assemblePrompt(ctx, { requireScan: true })).toThrow(
+      "Await scanWrappedContext(ctx)",
+    );
+  });
+
+  it("requires every occurrence of a repeated segment reference to have been scanned", async () => {
+    const ctx = wrapContext({ retrieved: ["teal", "ochre"] });
+    const teal = ctx.segments[0]!;
+    const ochre = ctx.segments[1]!;
+    ctx.segments.push(teal);
+    await scanWrappedContext(ctx);
+    ctx.segments = [teal, teal, ochre];
+    expect(assemblePrompt(ctx, { requireScan: true })).toContain("ochre");
+
+    ctx.segments = [teal, teal, teal];
+    expect(() => assemblePrompt(ctx, { requireScan: true })).toThrow(
+      "Await scanWrappedContext(ctx)",
+    );
+  });
+
+  it("keeps the most recently started scan when the context changes during a scan", async () => {
+    const ctx = wrapContext({ retrieved: ["teal", "ochre"] });
+    const earlier = scanWrappedContext(ctx);
+    ctx.segments.pop();
+    const latest = scanWrappedContext(ctx);
+    await Promise.all([earlier, latest]);
+
+    expect(ctx.scanResults).toHaveLength(1);
+    const prompt = assemblePrompt(ctx, { requireScan: true });
+    expect(prompt).toContain("teal");
+    expect(prompt).not.toContain("ochre");
+  });
+
+  it("accepts an empty context after scanning it", async () => {
+    const ctx = await scanWrappedContext(wrapContext({}));
+    expect(assemblePrompt(ctx, { requireScan: true })).toBe("");
+  });
+});
+
 describe("neutralizeIngestedText()", () => {
   it("removes controls, bidi markers, tags, and zero-width characters while retaining text whitespace", () => {
     expect(
@@ -503,6 +621,33 @@ describe("neutralizeIngestedText()", () => {
         "Café\u0000\tA\u0081\u202EB\u{E0061}\r\n日\u200D本\u034F語",
       ),
     ).toBe("Café\tAB\r\n日本語");
+  });
+
+  it("preserves emoji ZWJ clusters, emoji variation, and the RGI subdivision flags", () => {
+    const emoji = "👩‍👩‍👦‍👦 🧑🏽‍💻 👩‍❤️‍👩 ☀\uFE0E ☀\uFE0F 1\uFE0F\u20E3";
+    const england = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    const scotland = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+    const wales = "🏴\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}";
+    const original = [emoji, england, scotland, wales].join(" ");
+    expect(neutralizeIngestedText(original)).toBe(original);
+    expect(neutralizeIngestedText(england + "\u{E0061}!")).toBe(england + "!");
+  });
+
+  it("preserves Persian word forms and Indic consonant shaping", () => {
+    const original =
+      "نامه\u200Cای द्\u200Dयो ग्\u200D ଙ\u200D୍କ ദൃക്\u200Cസാക്ഷി ශ්\u200Dරී ලංකා";
+    expect(neutralizeIngestedText(original)).toBe(original);
+
+    const prompt = assemblePrompt(wrapContext({ retrieved: [original] }));
+    expect(prompt).toContain(original);
+  });
+
+  it("drops stray joiners, variation selectors, and unrecognized flag tags", () => {
+    expect(
+      neutralizeIngestedText(
+        "tea\u200Ccup \u200Dleaf A\uFE0F 🏴\u{E0063}\u{E0061}\u{E007F}",
+      ),
+    ).toBe("teacup leaf A 🏴");
   });
 
   it("escapes inline, full reference, collapsed reference, and shortcut image openers", () => {

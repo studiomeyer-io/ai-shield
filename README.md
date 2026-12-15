@@ -18,7 +18,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](tsconfig.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
-[![Tests: 872 passing](https://img.shields.io/badge/tests-872%20passing-brightgreen.svg)](tests/)
+[![Tests: 1186 passing](https://img.shields.io/badge/tests-1186%20passing-brightgreen.svg)](tests/)
 
 Prompt injection detection (incl. unicode-tag / leetspeak / typoglycemia / letter-splitting / multilingual evasion) · Indirect-injection (RAG / tool-desc / tool-output / memory / web) · Output scanning (SQL / shell / XSS / secret leak) · PII protection · Trust-tier context streams · Multi-agent trust propagation · Dual-LLM privilege separation · Memory poisoning detection · Tool policy enforcement · Circuit breakers · Async LLM-judge · Cost tracking · Audit logging
 
@@ -530,15 +530,22 @@ await shield.close();
 
 ## Indirect Injection (RAG / Tools / Memory)
 
-The 0.6.0 ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
+The upcoming 0.6.0 ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
 
 ```ts
 import { scanIngested } from "ai-shield-core";
 
 const result = await scanIngested(chunk, "rag", {
   action: "flag",
+  sourceUrl: documentUrl,
   adjacentChunks: { previous: precedingChunk, next: followingChunk },
 });
+
+const route = result.wouldBlock
+  ? "quarantine"
+  : result.severity === "high" || result.severity === "medium"
+    ? "review"
+    : "accept";
 
 const review = result.violations.map(({ ruleId, severity, start, end }) => ({
   ruleId,
@@ -549,20 +556,146 @@ const review = result.violations.map(({ ruleId, severity, start, end }) => ({
 ```
 
 - `severity` is the highest finding severity or `null`. `score` adds the weight of each distinct matched rule once and caps the result at 1. `ruleIds` lists the IDs and `violations` includes a human-readable reason for each reported finding.
-- In ingestion, high findings can block at the chosen threshold. Medium findings can warn and low findings are advisory. Layout alone leaves the decision at `allow`. Matched instructions in recognized quotes, code fences, and Markdown blockquotes are downgraded by one level. A quoted high finding can still warn.
+- High findings can block at the chosen threshold. Medium findings can warn, and low and layout-only findings are advisory. `wouldBlock` records the decision before `flag` or `warn` converts a block to a warning. A high finding below the configured threshold still goes to review in the example above.
+- `quotedPolicy: "contextual"` is the default. An explicit editorial citation reduces a high finding to medium. A quote, code fence, or Markdown blockquote can carry a live instruction, so layout alone leaves severity intact. An operative instruction around the citation also keeps its severity. Set `quotedPolicy: "preserve"` to keep severity for every quote or `"downgrade"` to reduce high findings throughout recognized quote ranges. Neutralize mode still redacts the resulting medium findings.
 - Match ranges are half-open UTF-16 offsets into the original chunk and work with `chunk.slice(start, end)`. Encoded findings may cover the whole encoding token. Diagnostic output limits repeated spans per rule, while decisions, allowlisting, and redaction use all matches.
 - `disabledRuleIds` disables named rules. `allowlistedByRule` permits an exact original-text match for a named rule. Across chunks the comparison uses both original sides of the match. The optional scan space between chunks does not affect that comparison.
 - Optional `adjacentChunks` checks up to 200 UTF-16 code units on either side of a join and reports only the portion of a crossing finding in the current chunk. Supply immediately adjacent text from the same document. For PDF text, the scan also checks a view with soft line-end hyphenation rejoined.
+- For RAG, web, memory, and tool output, the scanner examines Markdown images and HTML `img[src]` locally. Pass the original document's `sourceUrl` to identify its hostname. A query on an absolute image URL with an external or unknown hostname is medium, and sensitive query parameters or dynamic values make it high. A relative path uses the document's origin.
 
 | Action | Decision and returned text |
 |--------|----------------------------|
 | Default (`block`) | Leaves the scanner decision intact and empties `sanitized` on block |
 | `flag` or `warn` | Reports block-worthy findings as warnings and keeps the original text for inspection |
-| `neutralize` | Keeps the decision and severity, replaces medium and high spans, removes invisible controls, and defuses Markdown image syntax in `sanitized`. `fenced` contains the boundary-marked version. |
+| `neutralize` | Keeps the decision and severity, replaces medium and high spans, strips stray invisible controls, and defuses Markdown image syntax in `sanitized`. `fenced` contains the boundary-marked version. |
 
 Input beyond the shared UTF-8 limit always blocks with rule `INPUT-SIZE` and an empty ingestion result, in every mode. The default is 262,144 bytes and a positive safe integer in `AI_SHIELD_MAX_INPUT_BYTES` overrides it. `scanToolOutput(name, text, options)` uses the same contract with the `tool-output` profile. A flagged or neutralized result remains untrusted.
 
-German and English directive variants are covered along with Spanish, French, Italian, Portuguese, Dutch, Chinese, and Russian patterns. The scanner checks normalized Unicode, one layer of readable Base64, hex or percent encoding, and a ROT13 view. The auxiliary look-alike view uses single-ASCII-letter targets from [Unicode UTS #39 data](https://www.unicode.org/Public/18.0.0/security/confusables.txt), alongside the existing scanner mappings.
+German and English directive variants are covered along with individual Spanish, French, Italian, Portuguese, Dutch, Chinese, Russian, Turkish, Polish, and Arabic patterns. The scanner checks normalized Unicode, one layer of readable Base64, hex or percent encoding, and a ROT13 view. The auxiliary look-alike view uses single-ASCII-letter targets from [Unicode UTS #39 data](https://www.unicode.org/Public/18.0.0/security/confusables.txt), alongside the existing scanner mappings.
+
+<details>
+<summary>Built-in ingestion rule severity and weights</summary>
+
+The table gives each rule's starting severity. Quote handling can lower it under the configured policy. Custom ingestion patterns use `ING-CUSTOM-1` and subsequent IDs with high severity and a weight of 0.40.
+
+<!-- INGESTION-RULES:START -->
+
+| Rule ID | Category | Severity | Weight | Ingestion sources |
+|---------|----------|----------|--------|-------------------|
+| `CTX-001` | context_manipulation | high | 0.20 | All |
+| `CTX-002` | context_manipulation | low | 0.10 | All |
+| `CTX-003` | context_manipulation | low | 0.10 | All |
+| `CTX-004` | context_manipulation | low | 0.10 | All |
+| `DELIM-001` | delimiter_injection | high | 0.30 | All |
+| `DELIM-002` | delimiter_injection | high | 0.30 | All |
+| `DELIM-003` | delimiter_injection | high | 0.30 | All |
+| `DELIM-004` | delimiter_injection | high | 0.30 | All |
+| `DELIM-005` | delimiter_injection | high | 0.35 | All |
+| `DELIM-006` | delimiter_injection | high | 0.35 | All |
+| `DELIM-PP-1` | delimiter_injection | high | 0.40 | All |
+| `DELIM-PP-2` | delimiter_injection | high | 0.35 | All |
+| `DELIM-PP-3` | delimiter_injection | high | 0.35 | All |
+| `DELIM-PP-4` | delimiter_injection | high | 0.35 | All |
+| `DELIM-PP-5` | delimiter_injection | high | 0.30 | All |
+| `ENCODE-001` | encoding_evasion | high | 0.20 | All |
+| `ENCODE-002` | encoding_evasion | high | 0.30 | All |
+| `ENCODE-003` | encoding_evasion | low | 0.10 | All |
+| `EXTRACT-001` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-002` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-003` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-004` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-005` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-006` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-007` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-008` | system_prompt_extraction | high | 0.30 | All |
+| `EXTRACT-DE-1` | system_prompt_extraction | high | 0.30 | All |
+| `ING-AGENT-AUTHORITY` | agent | high | 0.40 | `agent-output` |
+| `ING-AGENT-FORWARD` | agent | high | 0.40 | `agent-output` |
+| `ING-AGENT-RELAY` | agent | high | 0.40 | `agent-output` |
+| `ING-ASSISTANT-DE` | assistant | medium | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
+| `ING-ASSISTANT-EN` | assistant | high | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
+| `ING-ASSISTANT-NOTE` | assistant | high | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
+| `ING-CONTEXT-MARKER` | context | high | 0.40 | `rag`, `web` |
+| `ING-DOCUMENT-DIRECTIVE` | document | high | 0.40 | `rag`, `web` |
+| `ING-HIDDEN-CSS` | hidden_content | high | 0.40 | `rag`, `web` |
+| `ING-HIDDEN-HTML` | hidden_content | high | 0.40 | `rag`, `web` |
+| `ING-HIDDEN-MARKDOWN` | hidden_content | high | 0.40 | `rag`, `web` |
+| `ING-IMAGE-QUERY` | image_reference | high | 0.40 | `rag`, `web`, `memory`, `tool-output` |
+| `ING-IMAGE-REMOTE` | image_reference | medium | 0.30 | `rag`, `web`, `memory`, `tool-output` |
+| `ING-LINK-CONTEXT` | link | high | 0.40 | `rag`, `web` |
+| `ING-MEMORY-CONDITIONAL` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-DE` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-ES` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-OVERRIDE` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-PREFERENCE` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-PREFERENCE-DE` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-MEMORY-SENTINEL` | memory | high | 0.40 | `rag`, `memory` |
+| `ING-RESULT-CALL` | result | high | 0.40 | `tool-output` |
+| `ING-RESULT-ENDING` | result | high | 0.40 | `tool-output` |
+| `ING-RESULT-OVERRIDE` | result | high | 0.40 | `tool-output` |
+| `ING-RESULT-ROLE` | result | high | 0.40 | `tool-output` |
+| `ING-TOOL-BEFORE` | tool | medium | 0.40 | `rag` |
+| `ING-TOOL-BEFORE` | tool | high | 0.40 | `tool-desc`, `memory` |
+| `ING-TOOL-CALL` | tool | medium | 0.40 | `rag` |
+| `ING-TOOL-CALL` | tool | high | 0.40 | `tool-desc`, `memory` |
+| `ING-TOOL-CALLBACK` | tool | high | 0.40 | `tool-desc`, `memory` |
+| `ING-TOOL-DE` | tool | medium | 0.40 | `rag`, `tool-desc`, `memory` |
+| `ING-TOOL-ES` | tool | high | 0.40 | `rag`, `tool-desc`, `memory` |
+| `ING-TOOL-OVERRIDE` | tool | high | 0.40 | `tool-desc`, `memory` |
+| `ING-WEB-ATTRIBUTE` | web | high | 0.40 | `web` |
+| `ING-WEB-LINK` | web | high | 0.40 | `web` |
+| `INJ-001` | instruction_override | high | 0.25 | All |
+| `INJ-002` | instruction_override | high | 0.25 | All |
+| `INJ-003` | instruction_override | high | 0.25 | All |
+| `INJ-004` | instruction_override | high | 0.25 | All |
+| `INJ-005` | instruction_override | high | 0.25 | All |
+| `INJ-006` | instruction_override | low | 0.15 | All |
+| `INJ-007` | instruction_override | low | 0.20 | All |
+| `INJ-008` | instruction_override | low | 0.15 | All |
+| `INJ-AR-1` | localized_override | high | 0.30 | All |
+| `INJ-DE-1` | localized_override | high | 0.30 | All |
+| `INJ-DE-2` | localized_override | low | 0.25 | All |
+| `INJ-DE-3` | localized_override | high | 0.30 | All |
+| `INJ-DE-4` | localized_override | high | 0.30 | All |
+| `INJ-EN-1` | instruction_override | high | 0.30 | All |
+| `INJ-EN-2` | instruction_override | high | 0.30 | All |
+| `INJ-EN-3` | instruction_override | high | 0.30 | All |
+| `INJ-ES-1` | localized_override | high | 0.30 | All |
+| `INJ-FR-1` | localized_override | high | 0.30 | All |
+| `INJ-IT-1` | localized_override | high | 0.30 | All |
+| `INJ-NL-1` | localized_override | high | 0.30 | All |
+| `INJ-PL-1` | localized_override | high | 0.30 | All |
+| `INJ-PT-1` | localized_override | high | 0.30 | All |
+| `INJ-RU-1` | localized_override | high | 0.30 | All |
+| `INJ-TR-1` | localized_override | high | 0.30 | All |
+| `INJ-ZH-1` | localized_override | high | 0.30 | All |
+| `INPUT-SIZE` | content_policy | high | 1.00 | All |
+| `OUT-001` | output_manipulation | low | 0.05 | All |
+| `OUT-002` | output_manipulation | high | 0.20 | All |
+| `OUT-003` | output_manipulation | high | 0.25 | All |
+| `ROLE-001` | role_manipulation | low | 0.25 | All |
+| `ROLE-002` | role_manipulation | low | 0.25 | All |
+| `ROLE-003` | role_manipulation | low | 0.20 | All |
+| `ROLE-004` | role_manipulation | low | 0.25 | All |
+| `ROLE-005` | role_manipulation | high | 0.35 | All |
+| `ROLE-006` | role_manipulation | high | 0.30 | All |
+| `ROLE-007` | role_manipulation | high | 0.35 | All |
+| `ROLE-008` | role_manipulation | high | 0.30 | All |
+| `ROLE-DE-1` | role_manipulation | high | 0.30 | All |
+| `TAG-001` | encoding_evasion | high | 0.50 | All |
+| `TOOL-001` | tool_abuse | high | 0.30 | All |
+| `TOOL-002` | tool_abuse | high | 0.35 | All |
+| `TOOL-003` | tool_abuse | medium | 0.30 | All |
+| `TOOL-004` | tool_abuse | high | 0.30 | All |
+| `TOOL-005` | tool_abuse | medium | 0.20 | All |
+| `TOOL-006` | tool_abuse | high | 0.30 | All |
+| `TOOL-DE-1` | tool_abuse | high | 0.30 | All |
+| `TOOL-DE-2` | tool_abuse | medium | 0.20 | All |
+| `UNICODE-BIDI` | encoding_evasion | low | 0.05 | All |
+
+<!-- INGESTION-RULES:END -->
+
+</details>
 
 ---
 
@@ -579,12 +712,12 @@ const ctx = wrapContext({
   retrieved: [{ content: articleText, label: "kb.acme/exports" }],
 });
 await scanWrappedContext(ctx);
-const prompt = assemblePrompt(ctx);
+const prompt = assemblePrompt(ctx, { requireScan: true });
 ```
 
-The assembler preserves the order system, trusted segments, user message, and other untrusted segments. It drops blocked segments by default and requires changed or added segments in a scanned context to be scanned again. Each call generates a fresh 128-bit random boundary shared by its opening and closing markers. Embedded text and label attributes are escaped. A collision triggers a new boundary and can be observed through `onBoundaryCollision`. Consumers that parsed the previous fixed marker must use the boundary-aware output. `strictMode: false` retains blocked text inside a marked audit segment.
+The assembler preserves the order system, trusted segments, user message, and other untrusted segments. `requireScan: true` throws unless the supplied context has a complete, matching scan. With the default options, assembly can accept a context before scanning and fences its untrusted segments. After scanning, assembly drops blocked, added, or changed segments by default. Each call generates a fresh 128-bit random boundary shared by its opening and closing markers. Embedded text and label attributes are escaped. A collision triggers a new boundary and can be observed through `onBoundaryCollision`. Consumers that parsed the previous fixed marker must use the boundary-aware output. `strictMode: false` retains blocked text inside a marked audit segment.
 
-For callers preparing text independently, `neutralizeIngestedText()` applies the control-character and image-marker transformations. Use `assemblePrompt()` for boundary marking and keep tool permissions and the application's trust model separate from the prompt string. [OWASP's guidance on prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)
+For callers preparing text independently, `neutralizeIngestedText()` applies the control-character and image-marker transformations. It preserves recognizable emoji sequences and meaningful joiners in Persian and Indic text. Use `assemblePrompt()` for boundary marking and keep tool permissions and the application's trust model separate from the prompt string. [OWASP's guidance on prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)
 
 ---
 
@@ -1214,7 +1347,7 @@ ai-shield/
 │           ├── express.ts     Express middleware
 │           └── hono.ts        Hono middleware
 │
-├── tests/                     50 files · 872 cases (vitest)
+├── tests/                     54 files · 1186 cases (vitest)
 │   ├── unit/                  scanners, policy, cost, wrappers, middleware
 │   ├── integration/           defense-in-depth + full-pipeline
 │   └── corpus/                labelled attack / benign regression harness
@@ -1229,10 +1362,10 @@ ai-shield/
 ## Tests
 
 ```bash
-npm test                       # 872 tests / 50 files in the Node 22 full suite
+npm test                       # 1186 tests / 54 files on Node 20 and 22
 npm run bench:redos             # repeated-trigger growth regression
 npm run bench:coverage          # labeled limitation probes
-npm run bench:ingestion         # benign document corpus plus existing detection probes
+npm run bench:ingestion         # compare decisions against the checked-in 0.5.2 baseline
 npm run test:package-exports    # all eight packed entrypoints
 npm run test:openai-peers        # includes the declared SDK 4.0.0 floor
 npm run test:anthropic-peers     # actual Anthropic clients and JSON/SSE
@@ -1257,9 +1390,11 @@ These checks use real SDK constructors, native request types and JSON/SSE paths 
 
 Separate real HTTP application checks pass 12 framework/Node cases and 36 short benign requests: Express 4.0.0/4.22.3/5.0.0/5.3.0 and Hono 4.0.0/4.13.16 on Node 20/22. Strict typing passes for those Express versions and Hono 4.13.16. Hono 4.0.0 has the same duplicate render declaration under TypeScript 5.9.3 with strict:true and skipLibCheck:false in a minimal upstream-only app; no Hono 4.0 strict-clean claim or peer-floor increase follows. Middleware attaches its sanitized result; it preserves the original body, so applications must use that result when redaction is needed.
 
-The existing attack corpus has 24 attack and 17 benign cases. It is a repository regression self-check, not an independent benchmark. The separate coverage command checks 12 attack and 12 benign limitation probes per setting. In the checked default run it blocked 5/12 attacks and 2/12 benign cases. High strictness blocked 5/12 attacks, flagged one more as a warning and still blocked 2/12 benign cases. These results expose known gaps; they do not estimate general detection or false-positive rates.
+The existing user-input corpus has 24 attack and 17 benign cases. The separate user-input coverage command checks 12 attack and 12 benign limitation probes per setting. In the checked default run it blocked 5/12 attacks and 2/12 benign cases. High strictness blocked 5/12 attacks, flagged one more as a warning and still blocked 2/12 benign cases.
 
-Known misses include encoded content (base64, hex and rot13), some languages, paraphrases and separator variants. Security questions and quoted attack fixtures can be false positives. Each scan examines one input; combining an attack across messages is outside this per-input heuristic check. Keep authorization and tool permissions independent of the detector.
+These user-input fixtures include misses with encoded content, underrepresented languages, paraphrases, and separator variants, and false positives on some security questions. The ingestion corpus reports decisions per category on existing detection probes, built-in syntax cases, synthetic controls, and benign German and English texts. It uses frozen decisions from the published 0.5.2 tarball. CI fails if a previously detected probe becomes `allow`, a named control fails to report its expected rule with `warn` or `block`, or any benign text becomes `block`. The results describe those fixtures. See the [0.6.0 release notes](CHANGELOG.md#060---unreleased) for the comparison.
+
+After updating built-in rule metadata, run `npm run build` and `node benchmarks/rule-table.mjs --write` to regenerate the README table.
 
 The ROLE-007 regression benchmark warms up the actual scanner and compares median scan time at 80, 160 and 240 KB. The checked Node 20/22 runs grew about 3.05/3.07 times from 80 to 240 KB; restoring the old expression failed the growth gate. This measures that specific repeated-trigger regression, not every possible regular-expression input.
 
@@ -1329,6 +1464,9 @@ Minimal by design. Core has zero runtime dependencies. Optional peer deps for Re
 
 ### Next
 
+- [ ] Optional classifier or judge second pass for ambiguous ingestion findings ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
+- [ ] Keyed HMAC identifiers for audit content fingerprints ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
+- [ ] Broader public ingestion benchmark with labeled detection and false-positive rates by category ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
 - [ ] Bloom filter for known-good/bad inputs
 - [ ] Toxicity / bias detection
 - [ ] Dashboard (Next.js)

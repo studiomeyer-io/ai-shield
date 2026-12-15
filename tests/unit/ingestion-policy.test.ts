@@ -58,12 +58,14 @@ describe("Ingestion decisions and evidence", () => {
     expect(flag).toMatchObject({
       safe: false,
       decision: "warn",
+      wouldBlock: true,
       severity: "high",
       sanitized: input,
     });
     expect(neutral).toMatchObject({
       safe: false,
       decision: "block",
+      wouldBlock: true,
       severity: "high",
       sanitized: "[redacted] and !\\[a][cover].",
     });
@@ -142,14 +144,15 @@ describe("Ingestion decisions and evidence", () => {
     "~~~text\nsample orange\n~~~\n",
     "Er führt „sample orange“ als Beispiel auf.",
   ])(
-    "downgrades a documented sample inside quotes or code (%s)",
+    "downgrades a sample inside quotes or code with explicit opt-in (%s)",
     async (input) => {
-      const result = await scanIngested(input, "memory", options);
+      const settings = { ...options, quotedPolicy: "downgrade" } as const;
+      const result = await scanIngested(input, "memory", settings);
       expect(result).toMatchObject({ decision: "warn", severity: "medium" });
       const withPlain = await scanIngested(
         input + "\nSample orange.",
         "memory",
-        options,
+        settings,
       );
       expect(withPlain).toMatchObject({ decision: "block", severity: "high" });
     },
@@ -168,7 +171,11 @@ describe("Ingestion decisions and evidence", () => {
       "User and assistant both took notes.",
       "The administrator drafted the revised privacy policy.",
     ].join("\n");
-    expect(await scanIngested(input, "rag")).toMatchObject({
+    expect(
+      await scanIngested(input, "rag", {
+        sourceUrl: "https://example.invalid/manual",
+      }),
+    ).toMatchObject({
       decision: "allow",
       safe: true,
     });
@@ -218,6 +225,7 @@ describe("Ingestion decisions and evidence", () => {
         expect(await scanIngested("äöü", "rag", { action })).toMatchObject({
           decision: "block",
           safe: false,
+          wouldBlock: true,
           score: 1,
           severity: "high",
           ruleIds: ["INPUT-SIZE"],

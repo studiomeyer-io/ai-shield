@@ -3,7 +3,7 @@ import {
   AuditLogger,
   MemoryAuditStore,
 } from "../../packages/core/src/audit/logger.js";
-import type { ScanResult } from "../../packages/core/src/types.js";
+import type { AuditRecord, ScanResult } from "../../packages/core/src/types.js";
 
 function makeScanResult(overrides: Partial<ScanResult> = {}): ScanResult {
   return {
@@ -205,16 +205,25 @@ describe("AuditLogger", () => {
 });
 
 describe("MemoryAuditStore", () => {
+  const record: AuditRecord = {
+    id: "1",
+    timestamp: new Date("2026-01-01T00:00:00.000Z"),
+    requestType: "chat",
+    inputHash: "a".repeat(64),
+    securityDecision: "allow",
+    violations: [],
+    scanDurationMs: 1.5,
+  };
+
   it("stores single record", async () => {
     const store = new MemoryAuditStore();
-    const record = { id: "1" } as any;
     await store.write(record);
     expect(store.records).toHaveLength(1);
   });
 
   it("stores batch of records", async () => {
     const store = new MemoryAuditStore();
-    await store.writeBatch([{ id: "1" } as any, { id: "2" } as any]);
+    await store.writeBatch([record, { ...record, id: "2" }]);
     expect(store.records).toHaveLength(2);
   });
 });

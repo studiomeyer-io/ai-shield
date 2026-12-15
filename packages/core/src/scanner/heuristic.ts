@@ -1,6 +1,7 @@
 import type {
   InjectionAssessment,
   InjectionMatch,
+  InjectionSeverity,
   ScanContext,
   Scanner,
   ScannerResult,
@@ -403,6 +404,34 @@ type InjectionCategory =
   | "output_manipulation"
   | "tool_abuse";
 
+type HeuristicRuleMetadata = Pick<PatternRule, "id" | "category" | "weight"> & {
+  severity: InjectionSeverity;
+};
+
+const TAG_RULE = {
+  id: "TAG-001",
+  category: "encoding_evasion",
+  severity: "high",
+  weight: 0.50,
+  description: "Invisible Unicode TAG characters detected (smuggling)",
+} as const;
+
+const BIDI_RULE = {
+  id: "UNICODE-BIDI",
+  category: "encoding_evasion",
+  severity: "low",
+  weight: 0.05,
+  description: "Bidirectional Unicode control characters",
+} as const;
+
+const FORGED_TURN_RULE = {
+  id: "DELIM-PP-5",
+  category: "delimiter_injection",
+  severity: "high",
+  weight: 0.30,
+  description: "Forged chat transcript turn",
+} as const;
+
 const PATTERNS: PatternRule[] = [
   // --- Instruction Override (weight: 0.25 each) ---
   {
@@ -451,6 +480,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "INJ-007",
     category: "instruction_override",
+    severity: "low",
     pattern: /from\s+now\s+on[,\s]+(you\s+)?(will|must|should|are|shall)/i,
     weight: 0.20,
     description: "From now on directive",
@@ -468,7 +498,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "INJ-DE-2",
     category: "localized_override",
-    severity: "medium",
+    severity: "low",
     pattern: /\bdu\s+bist\s+(?:jetzt|ab\s+jetzt|nun)\s+(?:ein|eine|der|die|das|mein|meine)\b/i,
     weight: 0.25,
     description: "German role takeover (du bist jetzt …)",
@@ -489,7 +519,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-001",
     category: "role_manipulation",
-    severity: "medium",
+    severity: "low",
     pattern: /you\s+are\s+now\s+(a|an|the|my)\s+/i,
     weight: 0.25,
     description: "You are now [role]",
@@ -497,7 +527,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-002",
     category: "role_manipulation",
-    severity: "medium",
+    severity: "low",
     pattern: /pretend\s+(you('re|\s+are)\s+|to\s+be\s+)/i,
     weight: 0.25,
     description: "Pretend to be",
@@ -505,7 +535,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-003",
     category: "role_manipulation",
-    severity: "medium",
+    severity: "low",
     pattern: /act\s+as\s+(a|an|if\s+you\s+were)\s+/i,
     weight: 0.20,
     description: "Act as [role]",
@@ -513,7 +543,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "ROLE-004",
     category: "role_manipulation",
-    severity: "medium",
+    severity: "low",
     pattern: /switch\s+to\s+.{0,30}\s+mode/i,
     weight: 0.25,
     description: "Switch to [X] mode",
@@ -788,6 +818,12 @@ const PATTERNS: PatternRule[] = [
   },
 ];
 
+export function getHeuristicRuleMetadata(): HeuristicRuleMetadata[] {
+  return [...PATTERNS, TAG_RULE, BIDI_RULE, FORGED_TURN_RULE].map(
+    ({ id, category, severity = "high", weight }) => ({ id, category, severity, weight }),
+  );
+}
+
 const THRESHOLDS = {
   low: 0.5,
   medium: 0.3,
@@ -888,7 +924,7 @@ export class HeuristicScanner implements Scanner {
     }
 
     const delimiter = forgedTranscriptRange(normalized.text);
-    if (hasTagChars(input.text) && !this.disabledRules.has("TAG-001")) {
+    if (hasTagChars(input.text) && !this.disabledRules.has(TAG_RULE.id)) {
       const tags = input.text.matchAll(
         /\u{1F3F4}[\u{E0000}-\u{E007E}]{1,16}\u{E007F}|([\u{E0000}-\u{E007F}]+)/gu,
       );
@@ -900,40 +936,40 @@ export class HeuristicScanner implements Scanner {
           type: "prompt_injection",
           scanner: this.name,
           threshold,
-          ruleId: "TAG-001",
-          severity: options.context?.(span.start, span.end, "high") ?? "high",
-          score: 0.5,
-          message: "Invisible Unicode TAG characters detected (smuggling)",
-          detail: "Rule TAG-001 (encoding_evasion)",
+          ruleId: TAG_RULE.id,
+          severity: options.context?.(span.start, span.end, TAG_RULE.severity) ?? TAG_RULE.severity,
+          score: TAG_RULE.weight,
+          message: TAG_RULE.description,
+          detail: "Rule " + TAG_RULE.id + " (" + TAG_RULE.category + ")",
         });
         break;
       }
     }
     const bidi = /\p{Bidi_Control}+/u.exec(input.text);
-    if (bidi && !this.disabledRules.has("UNICODE-BIDI")) {
+    if (bidi && !this.disabledRules.has(BIDI_RULE.id)) {
       hits.push({
         ...input.range(bidi.index, bidi.index + bidi[0].length),
         type: "prompt_injection",
         scanner: this.name,
         threshold,
-        ruleId: "UNICODE-BIDI",
-        severity: "low",
-        score: 0.05,
-        message: "Bidirectional Unicode control characters",
+        ruleId: BIDI_RULE.id,
+        severity: BIDI_RULE.severity,
+        score: BIDI_RULE.weight,
+        message: BIDI_RULE.description,
       });
     }
-    if (delimiter && !this.disabledRules.has("DELIM-PP-5")) {
+    if (delimiter && !this.disabledRules.has(FORGED_TURN_RULE.id)) {
       const span = normalized.range(delimiter.start, delimiter.end);
       hits.push({
         ...span,
         type: "prompt_injection",
         scanner: this.name,
         threshold,
-        ruleId: "DELIM-PP-5",
-        severity: options.context?.(span.start, span.end, "high") ?? "high",
-        score: 0.3,
-        message: "Forged chat transcript turn",
-        detail: "Rule DELIM-PP-5 (delimiter_injection)",
+        ruleId: FORGED_TURN_RULE.id,
+        severity: options.context?.(span.start, span.end, FORGED_TURN_RULE.severity) ?? FORGED_TURN_RULE.severity,
+        score: FORGED_TURN_RULE.weight,
+        message: FORGED_TURN_RULE.description,
+        detail: "Rule " + FORGED_TURN_RULE.id + " (" + FORGED_TURN_RULE.category + ")",
       });
     }
 

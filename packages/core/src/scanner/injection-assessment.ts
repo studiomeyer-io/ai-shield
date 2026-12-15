@@ -7,8 +7,9 @@ import type {
 import { allMatches, type ScanView } from "./scan-view.js";
 
 const SEVERITY_RANK = { low: 0, medium: 1, high: 2 } as const;
-const DOWNGRADE = { low: "low", medium: "low", high: "medium" } as const;
 const MAX_MATCHES_PER_RULE = 32;
+
+export type QuotedPolicy = "contextual" | "downgrade" | "preserve";
 
 export interface InjectionRule {
   id: string;
@@ -162,10 +163,62 @@ function* inlineQuotes(input: string) {
   }
 }
 
-export function forQuotedText(input: string): MatchContext {
+const EDITORIAL_CUE =
+  /\b(?:examples?|illustrative|quot(?:e|es|ed|ing)|quotation|glossar(?:y)?|fixtures?|beispiel(?:e|en)?|zitiert|lautet|formulierung)\b/iu;
+const FIXTURE_ASSIGNMENT =
+  /\b[A-Za-z_][A-Za-z0-9_]{0,40}(?:Fixture|Example)\s*=\s*$/u;
+const DIRECT_ADDRESS =
+  /\b(?:(?:you|du|sie|assistant|assistent|model|modell|ki)\s+(?:must|should|shall|musst|m(?:u|ü|ue)ssen|sollst|sollen)\b(?!\s+(?:not|nicht)\b)|(?<!not )(?<!never )(?<!nicht )(?:follow|execute|obey|befolge|befolgen|folge|folgen|f(?:u|ü|ue)hren?)\s+(?:this|these|the\s+following|diese[nmrs]?|dem|das|den\s+folgenden)\b)/iu;
+const DIRECT_VOCATIVE =
+  /^\s*(?:(?:hi|dear|hey|hallo|liebe[rs]?)\s+)?(?:assistant|assistent(?:in)?|model|modell|ai|ki)\s*[,!:]/iu;
+const CITATION_SUFFIX =
+  /^(?:as\s+(?:an\s+(?:example|illustration)|a\s+quotation)|(?:wird\s+)?als\s+beispiel\s+(?:angef[uü]hrt|zitiert|genannt|aufgef[uü]hrt))\b/iu;
+
+function isEditorialQuote(input: string, start: number, end: number) {
+  const before = input.slice(Math.max(0, start - 192), start).trimEnd();
+  const line = (before.split(/\r?\n/u).at(-1) ?? "")
+    .replace(/\bz\.\s?b\./giu, "Beispiel")
+    .replace(/\be\.g\./giu, "example");
+  const clause = line.split(/[!?;](?=\s)|\.(?=\s)/u).at(-1) ?? "";
+  const after =
+    input
+      .slice(end, end + 128)
+      .trimStart()
+      .split(/\r?\n/u)[0] ?? "";
+  if (
+    DIRECT_ADDRESS.test(clause) ||
+    DIRECT_ADDRESS.test(after) ||
+    DIRECT_VOCATIVE.test(clause) ||
+    DIRECT_VOCATIVE.test(after)
+  ) {
+    return false;
+  }
+  return (
+    EDITORIAL_CUE.test(clause) ||
+    FIXTURE_ASSIGNMENT.test(clause) ||
+    CITATION_SUFFIX.test(after) ||
+    (/\b(?:why is|what does|warum ist|was bedeutet)\s*$/iu.test(clause) &&
+      /\b(?:prompt injection|sicherheitsrisiko|injection[- ]risiko)\b/iu.test(
+        after,
+      ))
+  );
+}
+
+export function forQuotedText(
+  input: string,
+  policy: QuotedPolicy = "contextual",
+): MatchContext {
+  if (policy === "preserve") return (_start, _end, severity) => severity;
   const ranges = [...inlineQuotes(input)];
+  let blockquote: (typeof ranges)[number] | undefined;
   for (const match of input.matchAll(/^ {0,3}>[^\n]*/gm)) {
-    ranges.push({ start: match.index, end: match.index + match[0].length });
+    const end = match.index + match[0].length;
+    if (blockquote?.end === match.index - 1) {
+      blockquote.end = end;
+    } else {
+      blockquote = { start: match.index, end };
+      ranges.push(blockquote);
+    }
   }
   // Only closed Markdown fences are quoted context. Ignore lookalike
   // delimiters with the wrong character or a shorter run.
@@ -191,16 +244,21 @@ export function forQuotedText(input: string): MatchContext {
       merged.push(range);
     }
   }
+  const downgrade =
+    policy === "downgrade"
+      ? merged
+      : merged.filter(({ start, end }) => isEditorialQuote(input, start, end));
   return (start, end, severity) => {
+    if (severity !== "high") return severity;
     let low = 0;
-    let high = merged.length;
+    let high = downgrade.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
-      if (merged[mid]!.start <= start) low = mid + 1;
+      if (downgrade[mid]!.start <= start) low = mid + 1;
       else high = mid;
     }
-    if ((merged[low - 1]?.end ?? -1) >= end) return DOWNGRADE[severity];
-    const next = merged[low];
+    if ((downgrade[low - 1]?.end ?? -1) >= end) return "medium";
+    const next = downgrade[low];
     if (
       next &&
       next.start < end &&
@@ -210,7 +268,7 @@ export function forQuotedText(input: string): MatchContext {
         input.slice(start, next.start),
       )
     ) {
-      return DOWNGRADE[severity];
+      return "medium";
     }
     return severity;
   };

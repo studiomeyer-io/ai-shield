@@ -258,6 +258,7 @@ export async function loadOnnxClassifier(opts: {
       "ai-shield-classifier-onnx: 'onnxruntime-node' is required " +
         "to call loadOnnxClassifier(). Install it as a peer dependency.\n" +
         `Underlying error: ${(err as Error).message}`,
+      { cause: err },
     );
   }
   const ortModule = ort as {

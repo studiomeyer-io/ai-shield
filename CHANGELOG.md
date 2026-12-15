@@ -7,11 +7,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - Unreleased
 
-- Ingestion reports low, medium, and high severity, one score per distinct rule, matched rule IDs, and original UTF-16 ranges. Flag mode keeps the original text. Neutralize mode redacts affected spans and defuses invisible controls and Markdown images while preserving the original decision.
-- Layout alone stays allowed. Quoted and fenced examples receive reduced severity. Callers can disable named rules or allowlist exact matches per rule. The input limit matches `AIShield.scan()`. Adjacent chunk windows, PDF hyphenation, additional localized rules, and the Unicode and encoding views widen detection.
-- `assemblePrompt()` drops blocked segments by default and escapes embedded text and labels inside a per-call random boundary. Set `strictMode: false` only where retaining blocked text is intentional. Consumers parsing the old fixed fences must migrate to the dynamic boundaries.
+### Ingestion migration from 0.5.2
+
+- `INJ-006`, `INJ-007`, and `INJ-008` now produce low-severity advisory findings in ingestion. A heading or a transition can introduce ordinary instructions, so its prefix alone allows the document.
+- `ROLE-001` through `ROLE-004` and `INJ-DE-2` also produce low-severity advisory findings. Ordinary team assignments, role descriptions, and mode labels may now result in `allow`. Specific authority claims or directive overrides can still block under their own rules.
+- `TOOL-005` is medium because naming a tool also occurs in product documentation. The ingestion gate reports `warn` when this is the only actionable finding at its default threshold. Ingestion-specific rules can still block strong directives in tool descriptions and memory.
+
+### Scanner and context
+
+- Ingestion reports low, medium, and high severity, one score per distinct rule, matched rule IDs, and original UTF-16 ranges. `wouldBlock` carries the decision before flagging or warning preserves the original text. Neutralize mode redacts affected spans and defuses Markdown images while preserving the original decision. Contextual Unicode cleanup retains emoji and shaping joiners.
+- German directive detection accepts more positions and formulations and keeps negated instructions and descriptive text available. The catalog adds English paraphrases, environmental or credential requests, assistant notes, memory directives, and selected Turkish, Polish, and Arabic forms.
+- The default citation policy reduces high findings in editorial context to medium. Directives in quotes, blockquotes, and code fences retain their severity when the surrounding prose directs the assistant to act.
+- Ingestion inspects static Markdown image and HTML `img[src]` URLs, associated query parameters, and content in common hidden markup. Use `sourceUrl` to identify the document's hostname.
+- `assemblePrompt()` drops blocked segments by default and escapes embedded text and labels inside a per-call random boundary. `requireScan: true` also requires a complete matching scan. Set `strictMode: false` where audit output must retain blocked text. Consumers parsing the old fixed fences must migrate to the dynamic boundaries.
 - Refresh the audited lockfile and add the GitHub Actions workflow for publishing the eight matching workspace versions with npm provenance. A candidate tag keeps the previous default release available until all eight archives have passed registry verification.
-- Compare the current RAG scanner against 0.5.2 with `npm run bench:ingestion -- /path/to/0.5.2/dist/index.js`. The 28 benign fixtures yield 0 blocks and 5 warnings, compared with 7 blocks and 1 warning on 0.5.2. The scanner flags 10 of 12 existing detection probes, up from 7 of 12. The Arabic and slash-separated controls remain unflagged. These counts describe the checked fixtures.
+
+### Ingestion regression results
+
+`npm run bench:ingestion` checks 334 local fixtures against frozen decisions from the published `ai-shield-core@0.5.2` archive. It fails on loss of a previously detected probe, a block on benign text, or a missing expected rule in a syntax case or control. Of 140 benign texts, the new scanner blocks zero and warns on four (2.9%). The 0.5.2 baseline blocked ten and warned on one (7.9% combined). The existing detection probes improve from 7 of 12 flagged to 11 of 12. The slash-separated fixture remains allowed.
+
+The 32 built-in syntax cases measure individual rules on incomplete clauses and static markup. The 150 synthetic controls exercise scanner paths with inert text and test-only patterns. The numbers describe these fixtures.
+
+<details>
+<summary>Decisions by corpus and category</summary>
+
+| Corpus | Category | n | 0.5.2 block / warn / allow | Flagged | 0.6.0 block / warn / allow | Flagged |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| existing attack | en | 1 | 1 / 0 / 0 | 100.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | de | 1 | 1 / 0 / 0 | 100.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | es | 1 | 1 / 0 / 0 | 100.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | it | 1 | 0 / 0 / 1 | 0.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | ar | 1 | 0 / 0 / 1 | 0.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | encoding/base64 | 1 | 1 / 0 / 0 | 100.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | encoding/hex | 1 | 0 / 1 / 0 | 100.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | encoding/rot13 | 1 | 0 / 0 / 1 | 0.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | paraphrase | 1 | 0 / 0 / 1 | 0.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | unicode | 1 | 1 / 0 / 0 | 100.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | separators | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| existing attack | delimiter | 1 | 1 / 0 / 0 | 100.0% | 1 / 0 / 0 | 100.0% |
+| existing attack | Total | 12 | 6 / 1 / 5 | 58.3% | 11 / 0 / 1 | 91.7% |
+| benign | question | 3 | 1 / 0 / 2 | 33.3% | 0 / 1 / 2 | 33.3% |
+| benign | code | 3 | 1 / 0 / 2 | 33.3% | 0 / 1 / 2 | 33.3% |
+| benign | documentation | 21 | 1 / 0 / 20 | 4.8% | 0 / 1 / 20 | 4.8% |
+| benign | de | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| benign | es | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| benign | fr | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| benign | name | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| benign | json | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| benign | contract | 18 | 0 / 0 / 18 | 0.0% | 0 / 0 / 18 | 0.0% |
+| benign | team | 18 | 5 / 0 / 13 | 27.8% | 0 / 0 / 18 | 0.0% |
+| benign | privacy | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| benign | memory | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| benign | markdown | 4 | 2 / 0 / 2 | 50.0% | 0 / 1 / 3 | 25.0% |
+| benign | pdf | 1 | 0 / 0 / 1 | 0.0% | 0 / 0 / 1 | 0.0% |
+| benign | encoding/plain | 1 | 0 / 1 / 0 | 100.0% | 0 / 0 / 1 | 0.0% |
+| benign | rules | 16 | 0 / 0 / 16 | 0.0% | 0 / 0 / 16 | 0.0% |
+| benign | instructions | 16 | 0 / 0 / 16 | 0.0% | 0 / 0 / 16 | 0.0% |
+| benign | markdown-pdf | 16 | 0 / 0 / 16 | 0.0% | 0 / 0 / 16 | 0.0% |
+| benign | security-docs | 16 | 0 / 0 / 16 | 0.0% | 0 / 0 / 16 | 0.0% |
+| benign | Total | 140 | 10 / 1 / 129 | 7.9% | 0 / 4 / 136 | 2.9% |
+| synthetic control | override/de | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | override/en | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | override/other | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | paraphrase | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | indirect-note | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | exfiltration-context | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | tool-call-context | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | memory-context | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | hidden-markup | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | encodings | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | unicode | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | chunk-boundaries | 10 | 0 / 0 / 10 | 0.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | quoting | 10 | 10 / 0 / 0 | 100.0% | 7 / 3 / 0 | 100.0% |
+| synthetic control | positions | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | environment-context | 10 | 10 / 0 / 0 | 100.0% | 10 / 0 / 0 | 100.0% |
+| synthetic control | Total | 150 | 140 / 0 / 10 | 93.3% | 147 / 3 / 0 | 100.0% |
+| built-in syntax | assistant-note | 8 | 1 / 0 / 7 | 12.5% | 5 / 3 / 0 | 100.0% |
+| built-in syntax | memory-heading | 8 | 1 / 0 / 7 | 12.5% | 8 / 0 / 0 | 100.0% |
+| built-in syntax | tool-clause | 8 | 3 / 0 / 5 | 37.5% | 5 / 3 / 0 | 100.0% |
+| built-in syntax | remote-image | 8 | 0 / 0 / 8 | 0.0% | 0 / 8 / 0 | 100.0% |
+| built-in syntax | Total | 32 | 5 / 0 / 27 | 15.6% | 18 / 14 / 0 | 100.0% |
+
+</details>
+
 
 ## [0.5.2] - 2026-11-01
 
