@@ -293,6 +293,8 @@ export interface IngestionScanResult extends Partial<
 > {
   safe: boolean;
   decision: ScanDecision;
+  /** The scanner's block decision before the requested action is applied. */
+  wouldBlock?: boolean;
   /** Empty on block by default. See action for return text suitable for inspection. */
   sanitized: string;
   /** Boundary-marked untrusted text when action is neutralize and the size check passed. */
@@ -309,10 +311,11 @@ export interface IngestionScanResult extends Partial<
 
 export type AssessedIngestionScanResult = Omit<
   IngestionScanResult,
-  keyof InjectionAssessment
+  keyof InjectionAssessment | "wouldBlock"
 > &
-  InjectionAssessment;
-type IngestionScannerResult = ScannerResult & InjectionAssessment;
+  InjectionAssessment & { wouldBlock: boolean };
+type IngestionScannerResult = ScannerResult &
+  InjectionAssessment & { wouldBlock: boolean };
 const STRICTNESS_THRESHOLDS = { low: 0.5, medium: 0.3, high: 0.15 };
 const BOUNDARY_WINDOW = 200;
 
@@ -346,6 +349,7 @@ export class IngestionScanner implements Scanner {
       return {
         ...assessInjection([oversized]),
         decision: "block",
+        wouldBlock: true,
         sanitized: "",
         durationMs: performance.now() - start,
       };
@@ -409,6 +413,7 @@ export class IngestionScanner implements Scanner {
       ...assessment,
       violations: reportMatches(assessment.violations),
       decision,
+      wouldBlock: found === "block",
       sanitized:
         action === "neutralize"
           ? neutralizeMatches(input, assessment.violations)

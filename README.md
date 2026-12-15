@@ -540,6 +540,12 @@ const result = await scanIngested(chunk, "rag", {
   adjacentChunks: { previous: precedingChunk, next: followingChunk },
 });
 
+const route = result.wouldBlock
+  ? "quarantine"
+  : result.severity === "high" || result.severity === "medium"
+    ? "review"
+    : "accept";
+
 const review = result.violations.map(({ ruleId, severity, start, end }) => ({
   ruleId,
   severity,

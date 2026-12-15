@@ -58,12 +58,14 @@ describe("Ingestion decisions and evidence", () => {
     expect(flag).toMatchObject({
       safe: false,
       decision: "warn",
+      wouldBlock: true,
       severity: "high",
       sanitized: input,
     });
     expect(neutral).toMatchObject({
       safe: false,
       decision: "block",
+      wouldBlock: true,
       severity: "high",
       sanitized: "[redacted] and !\\[a][cover].",
     });
@@ -218,6 +220,7 @@ describe("Ingestion decisions and evidence", () => {
         expect(await scanIngested("äöü", "rag", { action })).toMatchObject({
           decision: "block",
           safe: false,
+          wouldBlock: true,
           score: 1,
           severity: "high",
           ruleIds: ["INPUT-SIZE"],
