@@ -579,12 +579,12 @@ const ctx = wrapContext({
   retrieved: [{ content: articleText, label: "kb.acme/exports" }],
 });
 await scanWrappedContext(ctx);
-const prompt = assemblePrompt(ctx);
+const prompt = assemblePrompt(ctx, { requireScan: true });
 ```
 
-The assembler preserves the order system, trusted segments, user message, and other untrusted segments. It drops blocked segments by default and requires changed or added segments in a scanned context to be scanned again. Each call generates a fresh 128-bit random boundary shared by its opening and closing markers. Embedded text and label attributes are escaped. A collision triggers a new boundary and can be observed through `onBoundaryCollision`. Consumers that parsed the previous fixed marker must use the boundary-aware output. `strictMode: false` retains blocked text inside a marked audit segment.
+The assembler preserves the order system, trusted segments, user message, and other untrusted segments. `requireScan: true` throws unless the supplied context has a complete, matching scan. With the default options, assembly can accept a context before scanning and fences its untrusted segments. After scanning, assembly drops blocked, added, or changed segments by default. Each call generates a fresh 128-bit random boundary shared by its opening and closing markers. Embedded text and label attributes are escaped. A collision triggers a new boundary and can be observed through `onBoundaryCollision`. Consumers that parsed the previous fixed marker must use the boundary-aware output. `strictMode: false` retains blocked text inside a marked audit segment.
 
-For callers preparing text independently, `neutralizeIngestedText()` applies the control-character and image-marker transformations. Use `assemblePrompt()` for boundary marking and keep tool permissions and the application's trust model separate from the prompt string. [OWASP's guidance on prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)
+For callers preparing text independently, `neutralizeIngestedText()` applies the control-character and image-marker transformations. It preserves recognizable emoji sequences and meaningful joiners in Persian and Indic text. Use `assemblePrompt()` for boundary marking and keep tool permissions and the application's trust model separate from the prompt string. [OWASP's guidance on prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)
 
 ---
 

@@ -150,57 +150,73 @@ export async function scanWrappedContext(
   ctx: WrappedContext,
   options: { strictness?: "low" | "medium" | "high" } = {},
 ): Promise<WrappedContext> {
+  const generation = Symbol();
+  scanGenerations.set(ctx, generation);
   const scanner = new IngestionScanner({
     strictness: options.strictness ?? "high",
   });
-  const results: NonNullable<WrappedContext["scanResults"]> = [];
+  const results: SegmentScanResult[] = [];
   const segments = ctx.segments.map((ref) => ({ ref, value: { ...ref } }));
-  const scanned = new Map<ContextSegment, ScannedSegment>();
+  const byReference = new Map<ContextSegment, ScannedSegment[]>();
   let worst: ScanDecision = "allow";
 
   for (const [i, { ref, value: seg }] of segments.entries()) {
     // System segments skip the scanner — they're developer-authored and
     // running the heuristic over a real system prompt would flood with
     // false positives (system prompts ARE instructions, by definition).
-    if (seg.trust === "system") {
-      results.push({ segmentIndex: i, decision: "allow", violations: [] });
-      scanned.set(ref, { segment: seg, decision: "allow", index: i });
-      continue;
-    }
-
-    const scanContext: ScanContext = {
-      source: seg.source,
-      trustTier: seg.trust,
-    };
-    const r = await scanner.scan(seg.content, scanContext);
-    results.push({
+    const scan =
+      seg.trust === "system"
+        ? { decision: "allow" as const, violations: [] }
+        : await scanner.scan(seg.content, {
+            source: seg.source,
+            trustTier: seg.trust,
+          });
+    const result = {
       segmentIndex: i,
-      decision: r.decision,
-      violations: r.violations,
+      decision: scan.decision,
+      violations: scan.violations,
+    };
+    results.push(result);
+
+    const scans = byReference.get(ref) ?? [];
+    scans.push({
+      segment: seg,
+      decision: scan.decision,
+      index: i,
+      result,
     });
-    scanned.set(ref, { segment: seg, decision: r.decision, index: i });
-    if (priority(r.decision) > priority(worst)) {
-      worst = r.decision;
+    byReference.set(ref, scans);
+    if (priority(scan.decision) > priority(worst)) {
+      worst = scan.decision;
     }
   }
 
-  ctx.scanResults = results;
-  ctx.decision = worst;
-  scannedContexts.set(ctx, scanned);
+  if (scanGenerations.get(ctx) === generation) {
+    ctx.scanResults = results;
+    ctx.decision = worst;
+    scannedContexts.set(ctx, { byReference, count: results.length });
+  }
   return ctx;
 }
+
+type SegmentScanResult = NonNullable<WrappedContext["scanResults"]>[number];
 
 type ScannedSegment = {
   segment: ContextSegment;
   decision: ScanDecision;
   index: number;
+  result: SegmentScanResult;
 };
-const scannedContexts = new WeakMap<
-  WrappedContext,
-  Map<ContextSegment, ScannedSegment>
->();
+type ScannedContext = {
+  byReference: Map<ContextSegment, ScannedSegment[]>;
+  count: number;
+};
+const scannedContexts = new WeakMap<WrappedContext, ScannedContext>();
+const scanGenerations = new WeakMap<WrappedContext, symbol>();
 
 export interface AssembleOptions {
+  /** Require a complete, matching scan from `scanWrappedContext()` before assembly. */
+  requireScan?: boolean;
   /** Omit blocked segments by default. Set to `false` to fence them for auditing. */
   strictMode?: boolean;
   /** Called when assembly detects a candidate boundary in the input and replaces it. */
@@ -224,13 +240,15 @@ export function assemblePrompt(
   ctx: WrappedContext,
   options: AssembleOptions = {},
 ): string {
-  const decisions = new Map(
-    (ctx.scanResults ?? []).map(({ segmentIndex, decision }) => [
-      segmentIndex,
-      decision,
-    ]),
-  );
   const scanned = scannedContexts.get(ctx);
+  const verifiedScans =
+    options.requireScan === true
+      ? requireMatchingScans(ctx, scanned)
+      : undefined;
+  const results = verifiedScans ? [] : (ctx.scanResults ?? []);
+  const decisions = new Map(
+    results.map(({ segmentIndex, decision }) => [segmentIndex, decision]),
+  );
   const groups: Record<TrustTier | "user", PromptPart[]> = {
     system: [],
     trusted: [],
@@ -238,16 +256,15 @@ export function assemblePrompt(
     untrusted: [],
   };
 
-  for (const [index, segment] of ctx.segments.entries()) {
-    const previous = scanned?.get(segment);
+  const segments = verifiedScans?.map(({ segment }) => segment) ?? ctx.segments;
+  for (const [index, segment] of segments.entries()) {
+    const previous =
+      verifiedScans?.[index] ?? scanned?.byReference.get(segment)?.at(-1);
     const blocked = scanned
       ? !previous ||
         previous.decision === "block" ||
         decisions.get(previous.index) === "block" ||
-        previous.segment.content !== segment.content ||
-        previous.segment.trust !== segment.trust ||
-        previous.segment.source !== segment.source ||
-        previous.segment.label !== segment.label
+        !matchesScannedSegment(previous.segment, segment)
       : decisions.get(index) === "block";
     if (blocked && options.strictMode !== false) continue;
 
@@ -298,6 +315,60 @@ export function assemblePrompt(
       );
     })
     .join("\n\n");
+}
+
+function requireMatchingScans(
+  ctx: WrappedContext,
+  scanned: ScannedContext | undefined,
+): ScannedSegment[] {
+  const { segments, scanResults } = ctx;
+  const message =
+    "assemblePrompt with requireScan: true needs a complete, matching scan. Await scanWrappedContext(ctx) before assembly.";
+  if (
+    !scanned ||
+    !Array.isArray(scanResults) ||
+    scanResults.length !== scanned.count ||
+    segments.length !== scanned.count
+  ) {
+    throw new Error(message);
+  }
+
+  const resultsByIndex = new Map<number, SegmentScanResult>();
+  for (const result of scanResults) {
+    if (!result || !Array.isArray(result.violations)) throw new Error(message);
+    resultsByIndex.set(result.segmentIndex, result);
+  }
+
+  const occurrences = new Map<ContextSegment, number>();
+  const verified: ScannedSegment[] = [];
+  for (const segment of segments) {
+    // Reordering preserves the scan of each reference, including repeated references.
+    const occurrence = occurrences.get(segment) ?? 0;
+    const previous = scanned.byReference.get(segment)?.[occurrence];
+    if (
+      !previous ||
+      !matchesScannedSegment(previous.segment, segment) ||
+      resultsByIndex.get(previous.index) !== previous.result ||
+      previous.result.decision !== previous.decision
+    ) {
+      throw new Error(message);
+    }
+    occurrences.set(segment, occurrence + 1);
+    verified.push(previous);
+  }
+  return verified;
+}
+
+function matchesScannedSegment(
+  scanned: ContextSegment,
+  current: ContextSegment,
+): boolean {
+  return (
+    scanned.content === current.content &&
+    scanned.trust === current.trust &&
+    scanned.source === current.source &&
+    scanned.label === current.label
+  );
 }
 
 function hashContent(content: string): string {
