@@ -1329,6 +1329,9 @@ Minimal by design. Core has zero runtime dependencies. Optional peer deps for Re
 
 ### Next
 
+- [ ] Optional classifier or judge second pass for ambiguous ingestion findings ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
+- [ ] Keyed HMAC identifiers for audit content fingerprints ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
+- [ ] Broader public ingestion benchmark with labeled detection and false-positive rates by category ([#61](https://github.com/studiomeyer-io/ai-shield/issues/61))
 - [ ] Bloom filter for known-good/bad inputs
 - [ ] Toxicity / bias detection
 - [ ] Dashboard (Next.js)
