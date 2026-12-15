@@ -95,23 +95,25 @@ export function defaultBlockedResponse(result: ScanResult): {
   };
 }
 
-/** Lazy-load AIShield instance */
-let _sharedShield: AIShield | null = null;
-let _shieldReady: Promise<AIShield> | null = null;
+// Reuse the pending load and the resolved instance for this configuration.
+// A discarded middleware must not keep its policy and scan cache alive.
+const shields = new WeakMap<ShieldMiddlewareConfig, Promise<AIShield>>();
 
 export async function getOrCreateShield(
   config: ShieldMiddlewareConfig,
 ): Promise<AIShield> {
   if (config.shieldInstance) return config.shieldInstance;
-  if (_sharedShield) return _sharedShield;
-  if (_shieldReady) return _shieldReady;
+  const cached = shields.get(config);
+  if (cached) return cached;
 
-  _shieldReady = import("ai-shield-core").then((mod) => {
-    _sharedShield = new mod.AIShield(config.shield ?? {});
-    return _sharedShield;
-  });
-
-  return _shieldReady;
+  const ready = import("ai-shield-core")
+    .then(({ AIShield }) => new AIShield(config.shield ?? {}))
+    .catch((error: unknown) => {
+      shields.delete(config);
+      throw error;
+    });
+  shields.set(config, ready);
+  return ready;
 }
 
 /** Core scan logic shared between Express and Hono */
