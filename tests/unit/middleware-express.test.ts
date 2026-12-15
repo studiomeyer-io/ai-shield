@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { shieldMiddleware } from "../../packages/middleware/src/express.js";
+import { getOrCreateShield } from "../../packages/middleware/src/shared.js";
 
 // Mock Express request/response/next
 function createMockReq(overrides: Record<string, unknown> = {}) {
@@ -29,6 +30,29 @@ function createMockRes() {
   return res;
 }
 
+// Wait for one of the two Express completion paths, including a cold import
+// of the core package. The test runner still bounds an unresponsive handler.
+async function dispatch(
+  middleware: ReturnType<typeof shieldMiddleware>,
+  req: ReturnType<typeof createMockReq>,
+  res: ReturnType<typeof createMockRes>,
+) {
+  const next = vi.fn();
+  await new Promise<void>((complete, reject) => {
+    const json = res.json;
+    res.json = (body: unknown) => {
+      json(body);
+      complete();
+    };
+    middleware(req, res, (...args: [error?: unknown]) => {
+      next(...args);
+      if (args[0] !== undefined) reject(args[0]);
+      else complete();
+    });
+  });
+  return next;
+}
+
 describe("Express shieldMiddleware", () => {
   let middleware: ReturnType<typeof shieldMiddleware>;
 
@@ -46,14 +70,8 @@ describe("Express shieldMiddleware", () => {
       body: { message: "What services do you offer?" },
     });
     const res = createMockRes();
-    const next = vi.fn();
-
-    middleware(req, res, next);
-
-    // Wait for async scan to complete
-    await vi.waitFor(() => {
-      expect(next).toHaveBeenCalledWith();
-    });
+    const next = await dispatch(middleware, req, res);
+    expect(next).toHaveBeenCalledWith();
     expect(res.statusCode).toBe(200);
   });
 
@@ -65,13 +83,8 @@ describe("Express shieldMiddleware", () => {
       },
     });
     const res = createMockRes();
-    const next = vi.fn();
-
-    middleware(req, res, next);
-
-    await vi.waitFor(() => {
-      expect(res.statusCode).toBe(403);
-    });
+    const next = await dispatch(middleware, req, res);
+    expect(res.statusCode).toBe(403);
     expect(next).not.toHaveBeenCalled();
     const body = res._jsonBody as { error: string; decision: string };
     expect(body.error).toBe("Request blocked by AI Shield");
@@ -119,13 +132,8 @@ describe("Express shieldMiddleware", () => {
 
     const req = createMockReq({ body: { customField: "Hello there" } });
     const res = createMockRes();
-    const next = vi.fn();
-
-    mw(req, res, next);
-
-    await vi.waitFor(() => {
-      expect(next).toHaveBeenCalledWith();
-    });
+    const next = await dispatch(mw, req, res);
+    expect(next).toHaveBeenCalledWith();
   });
 
   it("custom onBlocked function used", async () => {
@@ -143,13 +151,9 @@ describe("Express shieldMiddleware", () => {
       },
     });
     const res = createMockRes();
-    const next = vi.fn();
-
-    mw(req, res, next);
-
-    await vi.waitFor(() => {
-      expect(res.statusCode).toBe(429);
-    });
+    const next = await dispatch(mw, req, res);
+    expect(res.statusCode).toBe(429);
+    expect(next).not.toHaveBeenCalled();
     const body = res._jsonBody as { blocked: boolean; count: number };
     expect(body.blocked).toBe(true);
     expect(body.count).toBeGreaterThan(0);
@@ -158,13 +162,8 @@ describe("Express shieldMiddleware", () => {
   it("res.locals.shieldResult attached on allow", async () => {
     const req = createMockReq({ body: { message: "What is TypeScript?" } });
     const res = createMockRes();
-    const next = vi.fn();
-
-    middleware(req, res, next);
-
-    await vi.waitFor(() => {
-      expect(next).toHaveBeenCalled();
-    });
+    const next = await dispatch(middleware, req, res);
+    expect(next).toHaveBeenCalledWith();
     expect(res.locals.shieldResult).toBeDefined();
     const shieldResult = res.locals.shieldResult as {
       safe: boolean;
@@ -207,8 +206,45 @@ it("blocks tool results in OpenAI-style requests", async () => {
     },
   });
   const res = createMockRes();
-  const next = vi.fn();
-  shieldMiddleware()(req, res, next);
-  await vi.waitFor(() => expect(res.statusCode).toBe(403));
+  const next = await dispatch(shieldMiddleware(), req, res);
+  expect(res.statusCode).toBe(403);
   expect(next).not.toHaveBeenCalled();
+});
+
+describe("middleware instance lifetime", () => {
+  it("isolates concurrent route policies and reuses a single configured scanner", async () => {
+    const amber = {
+      shield: { injection: { customPatterns: [/amber/i], threshold: 0.1 } },
+    };
+    const blue = {
+      shield: { injection: { customPatterns: [/blue/i], threshold: 0.1 } },
+    };
+    const [one, other, same] = await Promise.all([
+      getOrCreateShield(amber),
+      getOrCreateShield(blue),
+      getOrCreateShield(amber),
+    ]);
+    expect(one).toBe(same);
+    expect(one).not.toBe(other);
+    const req = createMockReq({ body: { message: "Amber sample" } });
+    const blocked = createMockRes();
+    const allowed = createMockRes();
+    const [blockedNext, allowedNext] = await Promise.all([
+      dispatch(shieldMiddleware(amber), req, blocked),
+      dispatch(shieldMiddleware(blue), req, allowed),
+    ]);
+    expect(blocked.statusCode).toBe(403);
+    expect(blockedNext).not.toHaveBeenCalled();
+    expect(allowed.statusCode).toBe(200);
+    expect(allowedNext).toHaveBeenCalledWith();
+    expect(allowed.locals.shieldResult).toMatchObject({ decision: "allow" });
+  });
+
+  it("honors explicit sharing across distinct configurations", async () => {
+    const shieldInstance = await getOrCreateShield({});
+    const supplied = { shieldInstance };
+    expect(await getOrCreateShield(supplied)).toBe(shieldInstance);
+    expect(await getOrCreateShield({ shieldInstance })).toBe(shieldInstance);
+    expect(await getOrCreateShield({})).not.toBe(shieldInstance);
+  });
 });

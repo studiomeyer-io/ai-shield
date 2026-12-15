@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - Unreleased
 
+### Middleware
+
+- Express and Hono now reuse scanner instances per middleware configuration object. Previously the first initialized configuration supplied the instance for other routes in the process. Pass a shared `shieldInstance` to keep a common scanner across configurations.
+
 ### Ingestion migration from 0.5.2
 
 - `INJ-006`, `INJ-007`, and `INJ-008` now produce low-severity advisory findings in ingestion. A heading or a transition can introduce ordinary instructions, so its prefix alone allows the document.

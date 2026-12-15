@@ -18,7 +18,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](tsconfig.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
-[![Tests: 1253 passing](https://img.shields.io/badge/tests-1253%20passing-brightgreen.svg)](tests/)
+[![Tests: 1256 passing](https://img.shields.io/badge/tests-1256%20passing-brightgreen.svg)](tests/)
 
 Prompt injection detection (incl. unicode-tag / leetspeak / typoglycemia / letter-splitting / multilingual evasion) · Indirect-injection (RAG / tool-desc / tool-output / memory / web) · Output scanning (SQL / shell / XSS / secret leak) · PII protection · Trust-tier context streams · Multi-agent trust propagation · Dual-LLM privilege separation · Memory poisoning detection · Tool policy enforcement · Circuit breakers · Async LLM-judge · Cost tracking · Audit logging
 
@@ -407,6 +407,8 @@ console.log(stream.shieldResult);  // { input, output?, outputScan? }
 ```
 
 ### Level 3: Express Middleware
+
+In the 0.6.0 candidate, Express and Hono reuse a scanner per middleware configuration object. Use distinct configuration objects for separate policies. Pass the same `shieldInstance` to share a scanner and its state explicitly across routes.
 
 ```ts
 import express from "express";
@@ -1374,7 +1376,7 @@ ai-shield/
 │           ├── express.ts     Express middleware
 │           └── hono.ts        Hono middleware
 │
-├── tests/                     56 files · 1253 cases (vitest)
+├── tests/                     56 files · 1256 cases (vitest)
 │   ├── unit/                  scanners, policy, cost, wrappers, middleware
 │   ├── integration/           defense-in-depth + full-pipeline
 │   └── corpus/                labelled attack / benign regression harness
@@ -1389,7 +1391,7 @@ ai-shield/
 ## Tests
 
 ```bash
-npm test                       # 1253 tests / 56 files on Node 20 and 22
+npm test                       # 1256 tests / 56 files on Node 20 and 22
 npm run bench:redos             # repeated-trigger growth regression
 npm run bench:coverage          # labeled limitation probes
 npm run bench:ingestion         # compare decisions against the checked-in 0.5.2 baseline

@@ -46,6 +46,21 @@ function createMockHonoContext(
 }
 
 describe("Hono shieldMiddleware", () => {
+  it("keeps the policies of two Hono routes separate across requests", async () => {
+    const ordinary = shieldMiddleware();
+    const restricted = shieldMiddleware({
+      shield: { injection: { customPatterns: [/amber/i], threshold: 0.1 } },
+    });
+    const req = () =>
+      createMockHonoContext({ body: { message: "Amber sample" } });
+    const next = vi.fn().mockResolvedValue(undefined);
+    await ordinary(req(), next);
+    const response = await restricted(req(), next);
+    await ordinary(req(), next);
+    expect(response?.status).toBe(403);
+    expect(next).toHaveBeenCalledTimes(2);
+  });
+
   it("clean POST → calls next()", async () => {
     const mw = shieldMiddleware();
     const c = createMockHonoContext({
