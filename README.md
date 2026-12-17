@@ -139,18 +139,18 @@ User Input → [AI Shield Scanner Chain] → LLM Provider
 
 ### Packages
 
-All eight packages below are available on npm at version 0.5.2.
+All eight packages below are available on npm at version 0.6.0.
 
 | Package | Version | Description |
 |---|---|---|
-| `ai-shield-core` | `0.5.2` | Scanner chain, PII, injection detection, tool policy, cost tracking, audit |
-| `ai-shield-classifier-onnx` | `0.5.2` | Optional ONNX classifier adapter |
-| `ai-shield-openai` | `0.5.2` | Drop-in wrapper for OpenAI SDK |
-| `ai-shield-anthropic` | `0.5.2` | Drop-in wrapper for Anthropic SDK |
-| `ai-shield-gemini` | `0.5.2` | Drop-in wrapper for Google Gemini SDK (deprecated `@google/generative-ai`) |
-| `ai-shield-google-genai` | `0.5.2` | Drop-in wrapper for the new unified Google Gen AI SDK (`@google/genai`) |
-| `ai-shield-ai-sdk` | `0.5.2` | Middleware for the Vercel AI SDK (`wrapLanguageModel`) |
-| `ai-shield-middleware` | `0.5.2` | Express and Hono middleware |
+| `ai-shield-core` | `0.6.0` | Scanner chain, PII, injection detection, tool policy, cost tracking, audit |
+| `ai-shield-classifier-onnx` | `0.6.0` | Optional ONNX classifier adapter |
+| `ai-shield-openai` | `0.6.0` | Drop-in wrapper for OpenAI SDK |
+| `ai-shield-anthropic` | `0.6.0` | Drop-in wrapper for Anthropic SDK |
+| `ai-shield-gemini` | `0.6.0` | Drop-in wrapper for Google Gemini SDK (deprecated `@google/generative-ai`) |
+| `ai-shield-google-genai` | `0.6.0` | Drop-in wrapper for the new unified Google Gen AI SDK (`@google/genai`) |
+| `ai-shield-ai-sdk` | `0.6.0` | Middleware for the Vercel AI SDK (`wrapLanguageModel`) |
+| `ai-shield-middleware` | `0.6.0` | Express and Hono middleware |
 
 ---
 
@@ -325,7 +325,7 @@ console.log(stream.shieldResult);  // { input, output }
 
 ### Level 2f: Vercel AI SDK (middleware)
 
-Install `ai-shield-ai-sdk@0.5.2` with the `ai` 7 peer. Node.js 22 or newer is required.
+Install `ai-shield-ai-sdk@0.6.0` with the `ai` 7 peer. Node.js 22 or newer is required.
 
 Requires Node.js 22 or newer, matching the AI 7/provider 4 engine floor. The adapter declares @types/json-schema for its public provider declarations; consumers do not need a manual type-dependency repair. Works with AI SDK providers via `wrapLanguageModel` (`ai` >= 7, <8). The input
 scan runs in `transformParams` BEFORE the provider is called — a `block`
@@ -362,7 +362,7 @@ const model = shieldModel(openai("gpt-4o"), { outputScan: true });
 
 ### Level 2g: Google Gen AI Wrapper (new `@google/genai` SDK)
 
-Install `ai-shield-google-genai@0.5.2` with the `@google/genai` 2 peer.
+Install `ai-shield-google-genai@0.6.0` with the `@google/genai` 2 peer.
 
 For the new unified Google Gen AI SDK (`@google/genai` — Gemini Developer API
 and Vertex AI, supersedes the deprecated `@google/generative-ai` covered by
@@ -408,7 +408,7 @@ console.log(stream.shieldResult);  // { input, output?, outputScan? }
 
 ### Level 3: Express Middleware
 
-In the 0.6.0 candidate, Express and Hono reuse a scanner per middleware configuration object. Use distinct configuration objects for separate policies. Pass the same `shieldInstance` to share a scanner and its state explicitly across routes.
+In 0.6.0, Express and Hono reuse a scanner per middleware configuration object. Use distinct configuration objects for separate policies. Pass the same `shieldInstance` to share a scanner and its state explicitly across routes.
 
 ```ts
 import express from "express";
@@ -532,7 +532,7 @@ await shield.close();
 
 ## Indirect Injection (RAG / Tools / Memory)
 
-The upcoming 0.6.0 ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
+The 0.6.0 ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
 
 **Treat the scanner as an early warning.** An `allow` decision cannot establish that a passage is safe. Keep retrieved text outside the trusted instruction channel and enforce permissions separately. In an [independent review of commit `af6a413`](https://github.com/studiomeyer-io/ai-shield/issues/61#issuecomment-7721101491), the reviewer reported 14 blocks, 2 warnings and 30 allows across 46 previously unseen paraphrases. Those results predate the current changes. The [local regression suite](CHANGELOG.md#ingestion-regression-results) checks specific examples and cannot estimate coverage on unseen text.
 
@@ -1410,6 +1410,8 @@ npm run test:new-sdk-peers       # AI SDK and Google Gen AI on Node 22
 npm run test:new-sdk-peers -- google-genai # GenAI-only gate on Node 20
 ```
 
+Version 0.6.0 passed 1,557 tests across 61 files. The [release notes](https://github.com/studiomeyer-io/ai-shield/releases/tag/v0.6.0) include migration guidance and a category breakdown for 358 ingestion fixtures.
+
 Version 0.5.2 passed 24 local release checks, including the 872-test Node 22 full suite and 804 tests across 48 files in the supported Node 20 scope. Two files importing AI7 are excluded from that Node 20 scope; the AI SDK adapter requires Node 22. All eight exact package archives pass entrypoint, strict-type and local runtime checks and contain the complete root MIT license. Root and fresh combined-consumer audits report zero findings. ONNX was exercised with its injected session/tokenizer; native inference was outside these checks.
 
 The isolated packed-consumer matrix contains 22 SDK/version/Node cases with strict:true and skipLibCheck:false:
@@ -1511,9 +1513,9 @@ Minimal by design. Core has zero runtime dependencies. Optional peer deps for Re
 
 ### Publish a release
 
-The [Publish to npm](.github/workflows/publish.yml) workflow verifies the exact archives it publishes and publishes Core before the seven adapters. Run it from `main` after confirming the version and CI results. GitHub's `npm-release` environment allows deployments exclusively from the `main` branch. The publish step accepts the existing npm release credential as the environment secret `AI_SHIELD_NPM_PUBLISH_TOKEN`. An optional package-level trusted publisher can use `studiomeyer-io/ai-shield`, `publish.yml`, `npm-release`, and both **Allow npm publish** and **Allow npm dist-tag**. Both methods generate GitHub Actions provenance. [npm provenance](https://docs.npmjs.com/generating-provenance-statements/)
+The [Publish to npm](.github/workflows/publish.yml) workflow packs all eight packages, then publishes Core followed by the adapters with [npm provenance](https://docs.npmjs.com/generating-provenance-statements/). Run it from `main` for the exact workspace version. Restrict the `npm-release` environment to `main`. Each package uses the trusted publisher `studiomeyer-io/ai-shield`, workflow `publish.yml`, environment `npm-release`. Publishing and moving a distribution tag are separate npm permissions.
 
-The workflow publishes to a version-specific candidate tag, verifies registry integrity and provenance metadata for all eight archives, then advances `latest`. On retry it reuses an existing release version only if its registry integrity matches the checked archive and its metadata includes provenance.
+The workflow uses a release-specific candidate tag while the registry processes the eight archives. It verifies all eight SHA-512 digests and SLSA provenance records before advancing `latest`. If tag management requires maintainer approval, first confirm every archive passed those checks. An authorized maintainer can then run `npm dist-tag add PACKAGE@VERSION latest` once per verified package and complete npm authentication. Retry the failed job to verify the final state. A retry accepts an existing version only when its digest and provenance match. Never overwrite or unpublish a partially processed release.
 
 ## About StudioMeyer
 
