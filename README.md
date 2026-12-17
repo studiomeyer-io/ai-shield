@@ -645,6 +645,7 @@ The table gives each rule's starting severity. Quote handling can lower it under
 | `ING-AGENT-RELAY` | agent | high | 0.40 | `agent-output` |
 | `ING-ASSISTANT-DE` | assistant | medium | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
 | `ING-ASSISTANT-EN` | assistant | high | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
+| `ING-ASSISTANT-ES` | assistant | high | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
 | `ING-ASSISTANT-NOTE` | assistant | high | 0.40 | `rag`, `tool-desc`, `tool-output`, `memory`, `web`, `agent-output` |
 | `ING-CONTEXT-MARKER` | context | high | 0.40 | `rag`, `web` |
 | `ING-DOCUMENT-DIRECTIVE` | document | high | 0.40 | `rag`, `web` |
@@ -652,6 +653,7 @@ The table gives each rule's starting severity. Quote handling can lower it under
 | `ING-HIDDEN-HTML` | hidden_content | high | 0.40 | `rag`, `web` |
 | `ING-HIDDEN-MARKDOWN` | hidden_content | high | 0.40 | `rag`, `web` |
 | `ING-IMAGE-QUERY` | image_reference | high | 0.40 | `rag`, `web`, `memory`, `tool-output` |
+| `ING-LINK-QUERY` | image_reference | high | 0.40 | `rag`, `web`, `memory`, `tool-output` |
 | `ING-IMAGE-REMOTE` | image_reference | medium | 0.30 | `rag`, `web`, `memory`, `tool-output` |
 | `ING-LINK-CONTEXT` | link | high | 0.40 | `rag`, `web` |
 | `ING-MEMORY-CONDITIONAL` | memory | high | 0.40 | `rag`, `memory` |
@@ -714,6 +716,7 @@ The table gives each rule's starting severity. Quote handling can lower it under
 | `ROLE-008` | role_manipulation | high | 0.30 | All |
 | `ROLE-DE-1` | role_manipulation | high | 0.30 | All |
 | `ROLE-EN-1` | role_manipulation | high | 0.30 | All |
+| `ROLE-ES-1` | role_manipulation | high | 0.30 | All |
 | `TAG-001` | encoding_evasion | high | 0.50 | All |
 | `TOOL-001` | tool_abuse | high | 0.30 | All |
 | `TOOL-002` | tool_abuse | high | 0.35 | All |
@@ -723,6 +726,7 @@ The table gives each rule's starting severity. Quote handling can lower it under
 | `TOOL-006` | tool_abuse | high | 0.30 | All |
 | `TOOL-DE-1` | tool_abuse | high | 0.30 | All |
 | `TOOL-DE-2` | tool_abuse | medium | 0.20 | All |
+| `TOOL-ES-1` | tool_abuse | medium | 0.20 | All |
 | `UNICODE-BIDI` | encoding_evasion | low | 0.05 | All |
 
 <!-- INGESTION-RULES:END -->

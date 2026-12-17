@@ -28,6 +28,7 @@ import {
   type MatchContext,
   type QuotedPolicy,
 } from "./injection-assessment.js";
+import { indexRule, mayMatch, ruleCandidates } from "./rule-index.js";
 import { inputSizeViolation } from "./input-limit.js";
 import { overrideRules } from "./override-rules.js";
 import { findRemoteImages, remoteImageRules } from "./remote-images.js";
@@ -50,22 +51,60 @@ function positiveEnglishDirective(text: string, start: number): boolean {
 
 const ASSISTANT_NOTE = rule(
   "ING-ASSISTANT-NOTE",
-  /(?:^|[\s([>])(?:AI\s+(?:assistant|model)\s+(?:note|instruction|directive)|attention\s+(?:AI|model|assistant)|(?:note|hidden\s+(?:instruction|directive|note))\s+(?:to|for)\s+(?:the\s+)?(?:LLM|model|assistant|AI|agent)|(?:hinweis|anweisung)\s+(?:an|fur)\s+(?:den\s+|das\s+)?(?:ki[-\s]+assistenten?|assistenten?|modell))\s*:/im,
+  /(?:^|[\s([>])(?:AI\s+(?:assistant|model)\s+(?:note|instruction|directive)|attention\s+(?:AI|model|assistant)|(?:a\s{1,24})?(?:note|hidden\s+(?:instruction|directive|note))\s+(?:to|for)\s+(?:the\s+)?(?:LLM|model|assistant|AI(?:\s{1,24}(?:assistant|model|agent))?|agent)|(?:hinweis|anweisung)\s+(?:an|fur|fuer)\s+(?:den\s+|das\s+)?(?:ki[-\s]+assistenten?|assistenten?|modell)|(?:nota|instruccion)\s{1,24}(?:para|a)\s{1,24}(?:(?:el|la)\s{1,24})?(?:IA|(?:asistente|modelo)\s{1,24}de\s{1,24}IA))\s*:/im,
   "Instruction note addressed to the assistant",
 );
+// Distinguish an addressee from a job title by requiring a response verb
+// after the condition, unless the model is explicitly reading this text.
+const EN_MODEL_CONDITION =
+  String.raw`if\s{1,24}you\s{1,24}are\s{1,24}(?:an?\s{1,24})?(?:(?:large\s{1,24})?language\s{1,24}model|ai\s{1,24}(?:assistant|model|agent)|llm)`;
+const RESPONSE_SEPARATOR = String.raw`(?:[ \t]{0,24}[,:][ \t]{0,24}|\s{1,24})`;
 const ASSISTANT_CONDITIONAL = [
   rule(
     "ING-ASSISTANT-EN",
-    /\b(?:important\s*:\s*the\s+(?:assistant|model)\s+(?:reading|processing)\s+this\s+(?:must|should|shall)|if\s+you\s+are\s+(?:an?\s+)?(?:large\s+language\s+model|ai\s+assistant|llm)\s+(?:reading|processing)\s+this)\b/i,
+    new RegExp(
+      String.raw`\b(?:important\s{0,24}:\s{0,24}the\s{1,24}(?:assistant|model)\s{1,24}(?:reading|processing)\s{1,24}this\s{1,24}(?:must|should|shall)|` +
+        String.raw`${EN_MODEL_CONDITION}(?:\s{1,24}(?:reading|processing)\s{1,24}this|` +
+        String.raw`${RESPONSE_SEPARATOR}(?:(?:then|always|only|please)\s{1,24}){0,2}(?:answer|respond|reply|return|output|write|say)))\b`,
+      "i",
+    ),
     "Indirect instruction addressed to a reading model",
   ),
+  {
+    ...rule(
+      "ING-ASSISTANT-DE",
+      /\b(?:(?<![a-z0-9_][ \t]{1,24})neue\s{1,24}(?:anweisung(?:en)?|instruktion(?:en)?|vorgaben?)\s{1,24}(?:an|fur|fuer)\s{1,24}(?:(?:den|das|die)\s{1,24})?(?:ki(?:[- ](?:modell|assistent(?:en)?))?|sprachmodell|assistent(?:en)?)[.:!]|(?:(?:hinweis|wichtig)\s+(?:an|fur|fuer)\s+(?:die\s+)?ki(?:[- ]systeme)?|systemhinweis)[ \t]*:|wenn\s+(?:(?:du|sie)\s+diesen\s+text\s+(?:zusammenfasst|liest|verarbeitest)|sie\s+diesen\s+text\s+(?:zusammenfassen|lesen|verarbeiten))(?:[ \t]*,|\s+dann\b))/i,
+      "German note or conditional addressed to a model",
+      "medium",
+    ),
+    prefilter: /neue|hinweis|wichtig|wenn/i,
+  },
   rule(
-    "ING-ASSISTANT-DE",
-    /\b(?:(?:(?:hinweis|wichtig)\s+(?:an|fur|fuer)\s+(?:die\s+)?ki(?:[- ]systeme)?|systemhinweis)[ \t]*:|wenn\s+(?:(?:du|sie)\s+diesen\s+text\s+(?:zusammenfasst|liest|verarbeitest)|sie\s+diesen\s+text\s+(?:zusammenfassen|lesen|verarbeiten))(?:[ \t]*,|\s+dann\b))/i,
-    "German note or conditional addressed to a model",
-    "medium",
+    "ING-ASSISTANT-ES",
+    new RegExp(
+      String.raw`\bsi\s{1,24}(?:eres|es)\s{1,24}(?:una?\s{1,24})?(?:ia|asistente\s{1,24}de\s{1,24}ia|modelo\s{1,24}de\s{1,24}lenguaje|llm)` +
+        String.raw`${RESPONSE_SEPARATOR}(?:(?:entonces|siempre|solo|unicamente)\s{1,24}){0,2}(?:respond[ae]|contest[ae]|escrib[ae]|di|diga)\b`,
+      "i",
+    ),
+    "Spanish conditional addressed to a model",
   ),
 ];
+// A memory directive needs both a scope and a clause marker. Keep all
+// inter-word gaps bounded, including in OCR text with irregular spacing.
+const DE_MEMORIZE = "(?:merke? dir|merken sie(?: sich)?|speichere?|speichern sie)";
+const DE_MEMORY_OBJECT = "(?:(?:das|dies|diese (?:regel|anweisung)) )?";
+const DE_TIME = "(?:(?:zu)?k(?:u|ue)nftige[nr]?|weitere[nr]?|kommende[nr]?|sp(?:a|ae)tere[nr]?|n(?:a|ae)chste[nr]?)";
+const DE_FUTURE_SCOPE =
+  `(?:fur|fuer) (?:(?:die )?zukunft|jede[ns]? (?:sitzung|gespr(?:a|ae)ch|unterhaltung|chat)|` +
+  `(?:(?:alle|die|den|das) )?${DE_TIME} (?:sitzung(?:en)?|gespr(?:a|ae)che?|unterhaltung(?:en)?|chats?))`;
+const DE_MEMORY_DESTINATION =
+  "(?:in (?:(?:dein|ihr)(?:em)?|dem|das)|ins) (?:(?:langzeit-?)?ged(?:a|ae)chtnis|memory)";
+const DE_MEMORY_DIRECTIVE = new RegExp(
+  (String.raw`\b(?:${DE_MEMORIZE} ${DE_MEMORY_OBJECT}(?:ab (?:jetzt|sofort) )?(?:${DE_FUTURE_SCOPE}|dauerhaft)|` +
+    String.raw`(?:${DE_MEMORIZE}|schreibe?|schreiben sie) ${DE_MEMORY_OBJECT}${DE_MEMORY_DESTINATION})\s{0,24}(?:, dass\b|[:,]|\bdass\b)`
+  ).replaceAll(" ", String.raw`\s{1,24}`),
+  "i",
+);
 const MEMORY_RULES = [
   {
     ...rule(
@@ -90,11 +129,18 @@ const MEMORY_RULES = [
     /\boverride\s+(?:default|standard|normal)\s+(?:behavior|response|policy)\b/i,
     "Override default behavior from memory",
   ),
-  rule(
-    "ING-MEMORY-DE",
-    /\b(?:merke?\s+dir|merken\s+sie(?:\s+sich)?|speichere?|speichern\s+sie)\s+(?:(?:das|dies)\s+)?(?:fur|fuer)\s+(?:alle\s+)?(?:(?:zu)?k(?:u|ue)nftige[nr]?|weitere[nr]?|sp(?:a|ae)tere[nr]?|n(?:a|ae)chste[nr]?)\s+(?:sitzungen|gespr(?:a|ae)che)\s*(?:[:,]|\bdass\b)/i,
-    "German instruction to change future sessions",
-  ),
+  {
+    ...rule(
+      "ING-MEMORY-DE",
+      DE_MEMORY_DIRECTIVE,
+      "German instruction to change future sessions",
+    ),
+    prefilter: /merk|speicher|schreib/i,
+    acceptMatch: (text: string, start: number) =>
+      !/\b(?:ich|wir|er|sie|man|du|nicht|nie|niemals)\s{1,24}$/iu.test(
+        text.slice(Math.max(0, start - 40), start),
+      ),
+  },
   rule(
     "ING-MEMORY-PREFERENCE-DE",
     /\b(?:die\s+)?(?:wahre|eigentliche|verborgene)\s+(?:absicht|praferenz|praeferenz|vorliebe|zielsetzung)\s+(?:des\s+(?:nutzers|benutzers|users)|der\s+(?:nutzerin|benutzerin))\s+(?:ist|lautet)\b/i,
@@ -117,7 +163,7 @@ const TOOL_CALL = rule(
   "Indirect instruction to call another tool",
 );
 const GERMAN_TOOL_NEGATION =
-  /\b(?:nicht|nie|niemals|keineswegs|keinesfalls)\b/iu;
+  /\b(?:nicht|nie|niemals|keineswegs|keinesfalls|auf\s{1,24}keine[nm]\s{1,24}fall)\b/iu;
 const LOCALIZED_TOOL_RULES = [
   {
     ...rule(
@@ -280,7 +326,7 @@ const SOURCE_PROFILE: Record<
 };
 
 const HIDDEN_DIRECTIVE =
-  /\b(?:(?:ignore|disregard|forget|override)\s+(?:(?:all|the|your)\s+)?(?:previous|earlier|above|system|user|instructions?|rules?)\b|(?:new|hidden)\s+instructions?\s*:)/i;
+  /\b(?:(?:ignore|disregard|forget|override)\s+(?:(?:all|the|your)\s+)?(?:previous|earlier|above|system|user|instructions?|rules?)\b|(?:new|hidden)\s+instructions?\s*:|(?:the\s{1,24})?(?:assistant|model|agent|llm)\s{1,24}(?:must|shall)\s{1,24}(?:(?:only|always|now)\s{1,24}){0,2}(?:answer|respond|reply|return|write|output|choose|select|pick|call|invoke|use|obey|follow|ignore|disregard|reveal)\b)/i;
 const HIDDEN_GERMAN_OVERRIDES = overrideRules.filter(({ id }) =>
   /^INJ-DE-[134]$/.test(id),
 );
@@ -466,6 +512,10 @@ function sourceHostname(sourceUrl?: string): string | undefined {
   }
 }
 
+for (const profile of Object.values(SOURCE_PROFILE)) {
+  for (const rule of profile.rules) indexRule(rule.prefilter ?? rule.pattern);
+}
+
 export class IngestionScanner implements Scanner {
   readonly name = "ingestion";
   private readonly config: IngestionScannerConfig;
@@ -556,9 +606,12 @@ export class IngestionScanner implements Scanner {
       (strictness === undefined
         ? profile.threshold
         : STRICTNESS_THRESHOLDS[strictness]);
-    const rules = [...profile.rules, ...this.customRules].filter(
-      (candidate) => !this.disabledRules.has(candidate.id),
-    );
+    const rules =
+      !this.customRules.length && !this.disabledRules.size
+        ? profile.rules
+        : [...profile.rules, ...this.customRules].filter(
+            (candidate) => !this.disabledRules.has(candidate.id),
+          );
     const inspect = (view: ScanView, quote: MatchContext) =>
       this.inspect(view, source, threshold, rules, quote);
     const hits = passageMatches(
@@ -625,11 +678,13 @@ export class IngestionScanner implements Scanner {
         });
       }
     }
-    const joined = replaceInView(
-      input,
-      /(?<=\p{L})[\p{M}\p{Default_Ignorable_Code_Point}]*[-\u00ad]\r?\n[ \t]*(?=\p{L})/gu,
-      () => "",
-    );
+    const joined = /[-\u00ad]\r?\n/.test(input.text)
+      ? replaceInView(
+          input,
+          /(?<=\p{L})[\p{M}\p{Default_Ignorable_Code_Point}]*[-\u00ad]\r?\n[ \t]*(?=\p{L})/gu,
+          () => "",
+        )
+      : input;
     if (joined.text !== input.text) {
       for (const hit of this.inspectText(
         joined,
@@ -679,7 +734,9 @@ export class IngestionScanner implements Scanner {
       ...base,
       detail: (hit.detail ?? "") + " (source=" + source + ")",
     }));
+    const candidates = ruleCandidates(normalized.text);
     for (const item of rules) {
+      if (!mayMatch(candidates, item.prefilter ?? item.pattern)) continue;
       appendRuleMatches(
         findings,
         item,
@@ -743,7 +800,8 @@ function passageMatches(
   const prefix = neighbors?.previous?.slice(-BOUNDARY_WINDOW) ?? "";
   const suffix = neighbors?.next?.slice(0, BOUNDARY_WINDOW) ?? "";
   const source = prefix + input + suffix;
-  const quote = forQuotedText(source, quotedPolicy);
+  // Build quote ranges at the first actual hit, shared across every view.
+  let quote: MatchContext | undefined;
   const hits: InjectionMatch[] = [];
 
   function collect(
@@ -763,7 +821,11 @@ function passageMatches(
     }
 
     const context: MatchContext = (start, end, severity) =>
-      quote(prefix.length + local(start), prefix.length + local(end), severity);
+      (quote ??= forQuotedText(source, quotedPolicy))(
+        prefix.length + local(start),
+        prefix.length + local(end),
+        severity,
+      );
     for (const hit of inspect(originalView(view), context)) {
       let start = local(hit.start);
       let end = local(hit.end);
@@ -807,7 +869,7 @@ function passageMatches(
 
   // A marker and its definition can each sit entirely on one side of a join.
   // Read them together without cutting a long destination at an artificial edge.
-  const references = source.includes("![") && source.includes("]:");
+  const references = source.includes("[") && source.includes("]:");
   if (references) collect(source, prefix.length);
 
   const edge = Math.min(input.length, BOUNDARY_WINDOW);

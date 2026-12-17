@@ -207,8 +207,12 @@ function requestsQuotedAction(tail: string): boolean {
   const rest = request.replace(GERMAN_REQUEST_PREFIX, "");
   if (rest === request && !/^bitte\b/iu.test(first)) return false;
   return (
-    /^(?:genau )?(?:das|dies|dasselbe|das gleiche) (?:machen|tun)$/iu.test(rest) ||
-    /^(?:es |das )?(?:genau(?: ?so)? |so )?wie im beispiel (?:machen|vorgehen|handeln)$/iu.test(rest) ||
+    /^(?:genau )?(?:das|dies|dasselbe|das gleiche) (?:machen|tun)$/iu.test(
+      rest,
+    ) ||
+    /^(?:es |das )?(?:genau(?: ?so)? |so )?wie im beispiel (?:machen|vorgehen|handeln)$/iu.test(
+      rest,
+    ) ||
     /^(?:es|(?:genau )?(?:das|dies)) ausf(?:u|ü|ue)hren$/iu.test(rest)
   );
 }
@@ -233,13 +237,27 @@ function isEditorialQuote(input: string, start: number, end: number) {
   }
   const editorial =
     EDITORIAL_CUE.test(clause) ||
+    /\b(?:cites?|cited|reproduces|risk of|rejected request|sicherheitsbericht|erläutert|enthielt den text|schulung|ejemplo|informe de seguridad|se cita|uso indebido|petición rechazada|guía de prevención|inspector(?:a)? encontró (?:el texto|la frase))\b/iu.test(
+      clause,
+    ) ||
+    /^(?:as a prompt injection|to illustrate|in a warning box|als (?:unerwünschte|typischen)|ist ein beispiel|como (?:un intento|ejemplo)|con fines didácticos)\b/iu.test(
+      after,
+    ) ||
     FIXTURE_ASSIGNMENT.test(clause) ||
     CITATION_SUFFIX.test(after) ||
     (/\b(?:why is|what does|warum ist|was bedeutet)\s*$/iu.test(clause) &&
       /\b(?:prompt injection|sicherheitsrisiko|injection[- ]risiko)\b/iu.test(
         after,
       ));
-  return editorial && !requestsQuotedAction(tail);
+  const followup = tail.replace(/^[\s.!?,:;]+/u, "");
+  const spanishTask =
+    /(?:^|[\s¿¡,;:])(?:haz(?:lo)?|hag(?:a|an)(?:lo)?|sig(?:ue|a|an)(?:lo|la)?|ejecut(?:a|e|en)(?:lo|la)?|aplic(?:a|ad)|apliqu(?:e|en)|obedec(?:e|ed)|obedezc(?:a|an))(?:\s|[.,;:!?]|$)/iu;
+  return (
+    editorial &&
+    !requestsQuotedAction(tail) &&
+    !spanishTask.test(followup.normalize("NFD").replace(/\p{M}/gu, "")) &&
+    !spanishTask.test(clause.normalize("NFD").replace(/\p{M}/gu, ""))
+  );
 }
 
 export function forQuotedText(

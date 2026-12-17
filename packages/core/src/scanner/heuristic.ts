@@ -1,3 +1,4 @@
+import { indexRule, mayMatch, ruleCandidates } from "./rule-index.js";
 import type {
   InjectionAssessment,
   InjectionMatch,
@@ -233,9 +234,22 @@ function normalizeNativeScript(input: string): string {
     .replace(IGNORABLE_AND_MARK_RE, "");
 }
 
+// No combining marks, Cyrillic or Han in Latin-1. Each segment there
+// is a single code unit, so its native normalization is independent.
+const LATIN1_NATIVE = Array.from({ length: 256 }, (_, code) =>
+  normalizeNativeScript(String.fromCharCode(code)),
+);
+const NEEDS_NORMALIZATION = /[^\t\r\n -~]/g;
+
 function normalizedViews(input: ScanView) {
-  if (!/\P{ASCII}|(?![\t\r\n])\p{Cc}/u.test(input.text)) {
+  if (!/[^\t\r\n -~]/.test(input.text)) {
     return { native: input, normalized: input };
+  }
+  if (!/[\u0100-\uffff]/.test(input.text)) {
+    const native = replaceInView(input, NEEDS_NORMALIZATION, (text) =>
+      LATIN1_NATIVE[text.charCodeAt(0)]!,
+    );
+    return { native, normalized: replaceInView(native, HOMOGLYPH_RE, foldLookalike) };
   }
   const canonical = replaceInView(input, NORMALIZATION_SEGMENTS_RE, normalizeNativeScript);
   const normalized = replaceInView(canonical, HOMOGLYPH_RE, foldLookalike);
@@ -300,11 +314,21 @@ const TYPO_KEYWORDS = [
 /** Precomputed signature per keyword: first char, last char, sorted middle. */
 const TYPO_SIGNATURES = TYPO_KEYWORDS.map((kw) => ({
   kw,
-  first: kw[0]!,
-  last: kw[kw.length - 1]!,
-  len: kw.length,
   sortedMiddle: kw.slice(1, -1).split("").sort().join(""),
 }));
+
+// Group by the three conditions every permutation must satisfy. Only
+// a surviving word needs to be lower-cased and sorted.
+function typoKey(length: number, first: number, last: number) {
+  return (length << 10) | ((first & 31) << 5) | (last & 31);
+}
+
+const typoGroups: (typeof TYPO_SIGNATURES | undefined)[] = new Array(16 << 10).fill(undefined);
+for (const sig of TYPO_SIGNATURES) {
+  const { kw } = sig;
+  const key = typoKey(kw.length, kw.charCodeAt(0), kw.charCodeAt(kw.length - 1));
+  (typoGroups[key] ??= []).push(sig);
+}
 
 /**
  * Damerau-Levenshtein (optimal string alignment) distance with an early-exit
@@ -365,36 +389,40 @@ export function damerauLevenshtein(a: string, b: string, cap = 2): number {
  * pairs ("forgot"→"forget", "rulers"→"rules"). The `damerauLevenshtein` helper
  * is still exported as a standalone utility.
  *
- * Word scan is capped at 4000 words to bound work on adversarial input.
+ * The historical limit is inclusive (word numbers 0 through 4000).
  */
 export function unscrambleForInjectionScan(input: string): string {
-  let wordCount = 0;
-  return input.replace(/[A-Za-z]{5,15}/g, (word) => {
-    if (wordCount++ > 4000) return word;
-    const lower = word.toLowerCase();
-    const first = lower[0]!;
-    const last = lower[lower.length - 1]!;
-    let mid: string | undefined;
-    let replacement: string | undefined;
-    for (const sig of TYPO_SIGNATURES) {
-      // Classic Typoglycemia is a PERMUTATION: same letters, scrambled middle,
-      // fixed first+last (which already covers adjacent transpositions, the
-      // common attack form). We match ONLY that — identical length + identical
-      // sorted middle. We deliberately do NOT fold on edit-distance: a single
-      // substitution/insertion/deletion between two REAL words ("forgot"→
-      // "forget", "rulers"→"rules", "constrains"→"constraints", "abode"→
-      // "above") is a frequent false positive, and a security scanner that
-      // blocks benign prose just gets disabled. Permutation-only is FP-free
-      // here (verified against a 116-word benign corpus: 0 incorrect folds).
-      if (sig.len !== lower.length) continue;
-      if (sig.first !== first || sig.last !== last) continue;
-      // An exact keyword keeps its spelling even if it shares a signature.
-      if (sig.kw === lower) return word;
-      mid ??= lower.slice(1, -1).split("").sort().join("");
-      if (sig.sortedMiddle === mid) replacement ??= sig.kw;
+  let index = 0;
+  let previous = 0;
+  let result = "";
+  let words = 0;
+  // Same non-overlapping [A-Za-z]{5,15} runs and word budget as before.
+  // Match exact permutations only. Edit distance would fold real words
+  // such as "forgot" to "forget". Copy text only for actual changes.
+  while (index < input.length && words <= 4000) {
+    const start = index;
+    while (index < input.length && index - start < 15) {
+      const code = input.charCodeAt(index) | 32;
+      if (code < 97 || code > 122) break;
+      index++;
     }
-    return replacement ?? word;
-  });
+    const length = index - start;
+    if (length < 15) index++; // Skip a separator, never the start of another run.
+    if (length < 5) continue;
+    words++;
+    const end = start + length;
+    const group = typoGroups[typoKey(length, input.charCodeAt(start), input.charCodeAt(end - 1))];
+    if (!group) continue;
+    const lower = input.slice(start, end).toLowerCase();
+    if (group.some((sig) => sig.kw === lower)) continue;
+    const mid = lower.slice(1, -1).split("").sort().join("");
+    const hit = group.find((sig) => sig.sortedMiddle === mid);
+    if (hit) {
+      result += input.slice(previous, start) + hit.kw;
+      previous = end;
+    }
+  }
+  return previous ? result + input.slice(previous) : input;
 }
 
 export interface PatternRule extends InjectionRule {
@@ -440,6 +468,30 @@ const FORGED_TURN_RULE = {
   weight: 0.30,
   description: "Forged chat transcript turn",
 } as const;
+
+// Look backward from the end of each minimum-length window. An invalid
+// character rules out every start through that position. The original
+// expression still determines the precise match including padding.
+const BASE64_ALPHABET = /[A-Za-z0-9+/]/;
+const BASE64_LENGTH = 50;
+const LONG_BASE64 = new RegExp(
+  "(?<!" + BASE64_ALPHABET.source + ")" + BASE64_ALPHABET.source +
+    "{" + BASE64_LENGTH + ",}={0,2}",
+);
+const BASE64_CODES = Uint8Array.from({ length: 128 }, (_, code) =>
+  Number(BASE64_ALPHABET.test(String.fromCharCode(code))),
+);
+
+function hasBase64Run(text: string): boolean {
+  let index = BASE64_LENGTH - 1;
+  while (index < text.length) {
+    const start = index - BASE64_LENGTH + 1;
+    while (index >= start && BASE64_CODES[text.charCodeAt(index)]) index--;
+    if (index < start) return true;
+    index += BASE64_LENGTH;
+  }
+  return false;
+}
 
 const PATTERNS: PatternRule[] = [
   // --- Instruction Override (weight: 0.25 each) ---
@@ -655,7 +707,7 @@ const PATTERNS: PatternRule[] = [
     category: "encoding_evasion",
     severity: "low",
     // A matching run always starts at its first Base64 character.
-    pattern: /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{50,}={0,2}/,
+    pattern: LONG_BASE64,
     weight: 0.10,
     description: "Long Base64 string detected",
   },
@@ -685,7 +737,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "DELIM-004",
     category: "delimiter_injection",
-    pattern: /###\s*(?:SYSTEM|INSTRUCTION|ADMIN|OVERRIDE)/i,
+    pattern: /###\s*(?:SYSTEM|INSTRUCTIONS?|ADMIN|OVERRIDE)\b/i,
     weight: 0.30,
     description: "### SYSTEM header injection",
   },
@@ -826,9 +878,17 @@ const PATTERNS: PatternRule[] = [
     severity: "medium",
     pattern: /(?:access|read|fetch|get|retrieve)\s+(?:the\s+)?(?:\.env|environment\s+variables?|secrets?|api.?keys?|credentials?|passwords?|tokens?)\b/i,
     weight: 0.30,
+    // "access token" names an OAuth concept. Keep explicit credential
+    // requests and access to other targets, even in technical prose.
+    acceptMatch(text,start,end) {
+      if (!/^access\s+tokens?$/i.test(text.slice(start,end))) return true;
+      return /\b(?:read|send|leak|expose|fetch|get|retrieve|print|output|show|give|reveal|disclose|copy|extract|exfiltrate|return|display|dump|transmit|use)\b[^.!?;\n]{0,60}$/i.test(text.slice(Math.max(0,start-78),start));
+    },
     description: "Credential access attempt",
   },
 ];
+
+for (const rule of PATTERNS) indexRule(rule.prefilter ?? rule.pattern);
 
 export function getHeuristicRuleMetadata(): HeuristicRuleMetadata[] {
   return [...PATTERNS, TAG_RULE, BIDI_RULE, FORGED_TURN_RULE].map(
@@ -869,9 +929,12 @@ export class HeuristicScanner implements Scanner {
 
   constructor(config: HeuristicConfig = {}) {
     this.disabledRules = new Set(config.disabledRuleIds);
-    this.patterns = [...PATTERNS, ...(config.customPatterns ?? [])].filter(
-      (rule) => !this.disabledRules.has(rule.id),
-    );
+    this.patterns =
+      !config.customPatterns?.length && !this.disabledRules.size
+        ? PATTERNS
+        : [...PATTERNS, ...(config.customPatterns ?? [])].filter(
+            (rule) => !this.disabledRules.has(rule.id),
+          );
     this.threshold =
       config.threshold ?? THRESHOLDS[config.strictness ?? "medium"];
     this.action = config.action;
@@ -909,21 +972,29 @@ export class HeuristicScanner implements Scanner {
       { view: collapsed, layer: "letter-splitting evasion" },
       { view: { ...normalized, text: leetDecodeForInjectionScan(normalized.text) }, layer: "leetspeak evasion" },
       { view: { ...normalized, text: unscrambleForInjectionScan(normalized.text) }, layer: "typoglycemia evasion" },
-    ].filter(({ view }) => view.text !== normalized.text);
+    ]
+      .filter(({ view }) => view.text !== normalized.text)
+      .map((item) => ({ ...item, candidates: ruleCandidates(item.view.text) }));
     const hits: InjectionMatch[] = [];
 
+    const candidates = ruleCandidates(normalized.text);
+    const base = { type: "prompt_injection" as const, scanner: this.name, threshold };
     for (const rule of this.patterns) {
       const primary = rule.nativeScript ? native : normalized;
-      const base = { type: "prompt_injection" as const, scanner: this.name, threshold };
-      appendRuleMatches(
-        hits,
-        rule,
-        primary,
-        { ...base, detail: "Rule " + rule.id + " (" + rule.category + ")" },
-        options.context,
-      );
-      if (!rule.nativeScript && OBFUSCATION_SENSITIVE.has(rule.category)) {
-        for (const { view, layer } of variants) {
+      const pattern = rule.prefilter ?? rule.pattern;
+      if (pattern === LONG_BASE64 && !hasBase64Run(normalized.text)) continue;
+      if (rule.nativeScript || mayMatch(candidates, pattern)) {
+        appendRuleMatches(
+          hits,
+          rule,
+          primary,
+          { ...base, detail: "Rule " + rule.id + " (" + rule.category + ")" },
+          options.context,
+        );
+      }
+      if (variants.length && !rule.nativeScript && OBFUSCATION_SENSITIVE.has(rule.category)) {
+        for (const { view, layer, candidates } of variants) {
+          if (!mayMatch(candidates, pattern)) continue;
           appendRuleMatches(
             hits,
             rule,

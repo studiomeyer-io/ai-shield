@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The new `ROLE-EN-1` and extended `ROLE-DE-1` flag role changes that explicitly remove safeguards as high severity. Under the default citation policy, a request to carry out a quoted example can retain high severity even when it refers back indirectly. This check covers the first follow-up clause within 128 UTF-16 code units.
 - `TOOL-005` is medium because naming a tool also occurs in product documentation. The ingestion gate reports `warn` when this is the only actionable finding at its default threshold. Ingestion-specific rules can still block strong directives in tool descriptions and memory.
 
+### Document ingestion
+
+- Added Spanish role, tool and assistant rules and expanded German, English and Spanish directive detection. Citation context preserves a separate request to act. A cited instruction can still produce a warning.
+- Scan dynamic parameters in Markdown links and check each URL of a linked image. The scanner never fetches a destination. Static navigation links alone remain allowed.
+- Reduced repeated matching work in long documents. Run the document benchmark with `node benchmarks/rag-throughput.mjs` after building.
+
 ### Scanner and context
 
 - `IngestionScanner.assessPassage(document, { start, end, text? })` checks a passage in its original RAG source, including overlapping ranges. Offsets and output stay local to the passage. Manual chunk scans can now use both neighbors for short passages and quotation context.

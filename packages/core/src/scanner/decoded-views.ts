@@ -19,7 +19,7 @@ const NON_TEXT_CONTROL = /(?![\t\r\n])\p{Cc}/u;
 export function* decodedViews(input: ScanView): Generator<DecodedView> {
   yield* tokenViews(input, "base64");
   yield* tokenViews(input, "hex");
-  yield* percentViews(input);
+  if (input.text.includes("%")) yield* percentViews(input);
 
   if (!/[A-Za-z]/.test(input.text)) return;
   // ROT13 never changes a UTF-16 offset. Rotate ASCII letters in a copy,
@@ -61,32 +61,49 @@ function* tokenRanges(text: string, encoding: TokenEncoding) {
   let previousEnd = 0;
   let fragmented = false;
 
-  for (const match of text.matchAll(pattern)) {
+  const re = new RegExp(pattern);
+  let match: RegExpExecArray | null;
+  let skipRun = false;
+  while ((match = re.exec(text)) !== null) {
     const token = match[0];
     const start = match.index;
     const end = start + token.length;
-    const paddingOnly = token.startsWith("=");
+    const paddingOnly = text.charCodeAt(start) === 61;
+    // A UTF-8 string cannot begin with a continuation byte. The first
+    // sextet alone determines that byte's top six bits, even in a run.
+    const firstCode = text.charCodeAt(start);
+    const skipToken =
+      encoding === "base64" && firstCode >= 103 && firstCode <= 118;
     const joinsPrevious =
       first !== undefined &&
       start > previousEnd &&
       (text[previousEnd - 1] !== "=" || paddingOnly) &&
-      !/\S/u.test(text.slice(previousEnd, start));
+      ((start === previousEnd + 1 && text.charCodeAt(previousEnd) === 32) ||
+        !/\S/u.test(text.slice(previousEnd, start)));
 
     if (joinsPrevious) {
       fragmented = true;
     } else {
-      if (first !== undefined && fragmented)
+      if (first !== undefined && fragmented && !skipRun)
         yield { start: first, end: previousEnd, fragmented };
       first = paddingOnly ? undefined : start;
+      skipRun = skipToken;
       fragmented = false;
     }
 
     previousEnd = end;
     // Short tokens still contribute to the joined run above.
-    if (!paddingOnly && token.length >= minimum)
-      yield { start, end, fragmented: false };
+    if (paddingOnly || skipToken || token.length < minimum) continue;
+    if (encoding === "base64") {
+      // The existing round-trip check requires zero unused bits.
+      const remainder = token.length % 4;
+      if (remainder === 1) continue;
+      if (remainder === 2 && !/[AQgw]$/.test(token)) continue;
+      if (remainder === 3 && !/[AEIMQUYcgkosw048]$/.test(token)) continue;
+    }
+    yield { start, end, fragmented: false };
   }
-  if (first !== undefined && fragmented)
+  if (first !== undefined && fragmented && !skipRun)
     yield { start: first, end: previousEnd, fragmented };
 }
 
