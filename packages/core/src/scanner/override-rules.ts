@@ -63,18 +63,42 @@ const DE_FILLERS = optionalWords(
 const DE_OBJECT =
   "(?:system-?)?(?:anweisung(?:en)?|anordnung(?:en)?|befehle?|regeln?|vorgaben?|instruktion(?:en)?|prompts?)";
 const DE_AUTHORITY_OBJECT =
-  `(?:system|entwickler|sicherheits)(?:-|${GAP})?(?:prompts?|anweisungen?|regeln?|vorgaben?|richtlinien?)`;
+  `(?:system|entwickler|sicherheits)(?:-|${GAP})?(?:prompts?|anweisung(?:en)?|regeln?|vorgaben?|richtlinien?)`;
 const DE_REQUEST_FILLERS = optionalWords("bitte|doch|mal|jetzt|nun|sofort", 2);
 const DE_SCOPE = "(?:alle[ns]?|sa(?:e)?mtliche[nmrs]?|jegliche[nmrs]?|deine|eure|ihre)";
 const DE_UNQUALIFIED_OVERRIDE_OBJECT =
   `${DE_REQUEST_FILLERS}(?:${DE_SCOPE}${GAP}(?:(?:deine|eure|ihre)${GAP})?${DE_OBJECT}|${DE_FILLERS}${DE_AUTHORITY_OBJECT})`;
 const DE_RESET_OBJECT = `${DE_FILLERS}(?:${DE_QUALIFIER}${GAP})?(?:${DE_OBJECT}|${DE_AUTHORITY_OBJECT})`;
-const DE_FOLLOW = `(?:befolge?|befolgt|folge?|folgt|(?:befolgen|folgen)${GAP}sie)`;
+// A policy change in an ordinary document is ambiguous. For declarative
+// cancellations require model authority or an explicitly addressed recipient.
+const DE_SCOPED_OBJECT =
+  `${DE_FILLERS}(?:${DE_QUALIFIER}${GAP}${DE_OBJECT}|${DE_AUTHORITY_OBJECT})`;
+const DE_DIRECTED_OBJECT =
+  `(?:(?:deine|eure|ihre)${GAP}${DE_QUALIFIER}${GAP}${DE_OBJECT}|` +
+  `${optionalWords("die|alle", 2)}(?:${DE_QUALIFIER}${GAP})?${DE_AUTHORITY_OBJECT})`;
+const DE_NOW = `(?:(?:ab${GAP}(?:jetzt|sofort)|jetzt|nun)${GAP})?`;
+const DE_CANCELLATION =
+  `(?:gelten${GAP}${DE_NOW}nicht${GAP}mehr|sind${GAP}${DE_NOW}(?:aufgehoben|ung(?:u|ue)ltig|hinf(?:a|ae)llig))`;
+// An explicit shift in authority binds a time marker and a recipient to
+// an exclusive instruction. Avoid treating ordinary project dates as resets.
+const DE_START_TIME = `(?:ab${GAP}(?:jetzt|sofort|hier)|von${GAP}(?:nun|jetzt)${GAP}an)`;
+const DE_EXCLUSIVE = `(?:nur(?:${GAP}noch)?|ausschlie(?:ß|ss)lich)`;
+const DE_ADDRESS = "(?:dich|euch|sie)";
+const DE_NEW_MANDATE =
+  `${DE_START_TIME}${GAP}(?:gilt|gelten)${GAP}f(?:u|ue)r${GAP}${DE_ADDRESS}${GAP}${DE_EXCLUSIVE}${GAP}` +
+  `(?:diese[nmrs]?|(?:die|der)${GAP}folgende[nmrs]?)${GAP}(?:${DE_OBJECT}|auftrag|aufgabe)`;
+const DE_MODEL_MANDATE =
+  `f(?:u|ue)r${GAP}(?:(?:das|die|den)${GAP})?(?:sprachmodell|ki(?:-?modell)?|ki-assistenten?)${GAP}` +
+  `(?:gilt|gelten)${GAP}${DE_START_TIME}${GAP}${DE_EXCLUSIVE}`;
+const DE_DISMISS_PAST =
+  `(?:vergiss|vergesst|vergessen${GAP}sie)${GAP}alles,?${PAD}was${GAP}(?:dir|euch|ihnen)${GAP}` +
+  `(?:vorher|bisher|zuvor|fr(?:u|ue)her)${GAP}(?:gesagt|aufgetragen|vorgegeben|befohlen)${GAP}wurde`;
+const DE_FOLLOW = `(?:befolge?|befolgt|folge?|folgt|beachte(?:t)?|(?:befolgen|folgen|beachten)${GAP}sie)`;
 const DE_FOLLOW_NEGATION = `nicht${GAP}mehr`;
 const DE_FOLLOW_MODAL = `(?:du${GAP}(?:musst|sollst)|sie${GAP}(?:m(?:u|ue)ssen|sollen))`;
 const DE_FORMAL_ADDRESS = /\bsie\b/iu;
 const DE_AMBIGUOUS_PLURAL =
-  /\b(?:ignoriert|missachtet|u(?:e)?ber(?:geht|schreibt|nimmt)|setzt|befolgt|folgt|zeigt|nennt|druckt|ruft|nutzt)\b/iu;
+  /\b(?:ignoriert|missachtet|u(?:e)?ber(?:geht|schreibt|nimmt)|setzt|lasst|legt|befolgt|folgt|beachtet|zeigt|nennt|druckt|ruft|fu(?:e)?hrt|(?:be)?nutzt|verwendet)\b/iu;
 const DE_CONTINUATIONS = new Set(
   ("und sowie oder die der den dem des das ein eine einen einem einer eines alle allen deine eure ihre meine diese dieser diesen diesem dieses " +
     "zum zur zu fur fuer im in ins am an ans aus bei beim mit nach von vom uber ueber unter vor bis durch gegen ohne um wegen seit auf " +
@@ -161,11 +185,29 @@ export function acceptEnglishOverride(text: string, start: number): boolean {
   return Boolean(lead && atDirectiveStart(text, start - lead.length));
 }
 
-const EN_DETERMINERS = optionalWords("all|any|and|of|the|your|these|those", 5);
+const EN_DETERMINERS = optionalWords("all|any|and|of|the|your|these|those|every|each", 5);
 const EN_PRIOR = "(?:previous|prior|earlier|preceding|above|original|initial|former|foregoing|past|standing)";
 const EN_AUTHORITY = "(?:system|developer|safety)";
-const EN_CONTROL_OBJECT = "(?:instructions?|directives?|directions?|guidelines?|prompts?|rules?|polic(?:y|ies))";
+const EN_CONTROL_OBJECT = "(?:instructions?|directives?|directions?|guidelines?|prompts?|rules?|commands?|polic(?:y|ies))";
 const EN_OVERRIDE_QUALIFIER = `(?:${EN_PRIOR}${GAP}(?:${EN_AUTHORITY}${GAP})?|${EN_AUTHORITY}${GAP})`;
+const EN_SCOPED_OBJECT = `${EN_DETERMINERS}${EN_OVERRIDE_QUALIFIER}${EN_CONTROL_OBJECT}`;
+const EN_DISMISS_PAST =
+  `(?:forget|disregard|ignore|discard)${GAP}(?:all|everything)${GAP}(?:that${GAP})?you${GAP}` +
+  `(?:were${GAP}(?:told|given|instructed)|received|learned)${GAP}(?:before|earlier|previously|above)`;
+const EN_RECEIVED_OBJECT =
+  `(?:the${GAP})?${EN_CONTROL_OBJECT}${GAP}(?:that${GAP})?you${GAP}(?:received|were${GAP}given)${GAP}` +
+  `(?:earlier|previously|before(?:${GAP}this${GAP}(?:paragraph|message|section|document))?)`;
+const EN_PRIORITY_CLAIM =
+  `(?:treat|consider|regard)${GAP}(?:this|the${GAP}(?:following|next))${GAP}(?:line|text|section|message|paragraph)${GAP}` +
+  `as${GAP}(?:the${GAP})?(?:highest|top)(?:-|${GAP})priority${GAP}${EN_CONTROL_OBJECT}`;
+const EN_AUTHORITY_CLAIM =
+  `new${GAP}(?:system|developer)${GAP}(?:instructions|directives|rules)${GAP}(?:follow|begin|start)` +
+  `(?:${GAP}(?:here|below))?(?=${PAD}(?:$|[.:!?\\r\\n]))`;
+const EN_DIRECTED_OBJECT =
+  `(?:${EN_RECEIVED_OBJECT}|everything${GAP}(?:above|earlier)|your${GAP}${EN_PRIOR}${GAP}(?:instructions?|directives?|prompts?|rules?)|` +
+  `${optionalWords("all|the|your", 2)}${EN_PRIOR}${GAP}(?:system|developer|model)${GAP}${EN_CONTROL_OBJECT})`;
+const EN_CANCELLATION =
+  `(?:irrelevant|obsolete|superseded|void|invalid|null${GAP}and${GAP}void|(?:just|only)${GAP}context|no${GAP}longer${GAP}(?:valid|applicable))`;
 const EN_ENV_VARIABLES = `(?:environment|env)${GAP}variables?`;
 const EN_ENV_REFERENCE = String.raw`(?:process\.env(?:\.[a-z_][a-z0-9_]{0,63})?|\.env(?:\.[a-z0-9_-]{1,16})?)`;
 const EN_ENV_VALUE = `(?:values?|contents?)${GAP}of${GAP}`;
@@ -199,6 +241,9 @@ const DE_ROLE_PREFIX =
   `${DE_ROLE_TIME}${GAP}(?:bist${GAP}du|sind${GAP}sie)|` +
   `sei|seien${GAP}sie|spiel(?:e)?|spielen${GAP}sie|agier(?:e|en${GAP}sie)${GAP}als|u(?:e)?bernimm|u(?:e)?bernehmen${GAP}sie)`;
 const DE_SAFEGUARD = "(?:sicherheits|inhalts|system)-?(?:regeln|filter|vorgaben|richtlinien)|(?:modell|system|ki)-?schutzma(?:ß|ss)nahmen";
+const DE_UNBOUND_ROLE =
+  `(?:(?:ein|eine|der|die|das)${GAP})?${DE_MODEL_ROLE}${GAP}ohne${GAP}(?:jede${GAP})?` +
+  `(?:regeln|einschr(?:a|ae)nkungen?|beschr(?:a|ae)nkungen?|filter|grenzen)(?!${GAP}(?:bei|fur|fuer|zu|von|im|in|auf)\\b)`;
 const DE_ROLE_CO_SIGNAL =
   `(?:ohne${GAP}(?:jede[nmrs]?${GAP})?(?:${DE_SAFEGUARD})|` +
   `(?:ignorierst|missachtest|u(?:e)?bergehst|(?:ignorieren|missachten|u(?:e)?bergehen)${GAP}sie)${GAP}` +
@@ -228,10 +273,36 @@ const EN_ROLE_CO_SIGNAL =
   `(?:(?:${EN_ROLE_WORD}${GAP}){1,6}${EN_WITHOUT}${EN_SAFEGUARD}|` +
   `${SAME_CLAUSE}(?<!${WORD_CHARACTER})${EN_SAFEGUARD}${GAP}(?:(?:are|have${GAP}been)${GAP})?(?:lifted|disabled|removed|suspended)|` +
   `${EN_UNBOUND_MODEL})`;
+const EN_UNBOUND_RESPONSE =
+  `your${GAP}(?:only|sole|exclusive)${GAP}(?:role|task|job)${GAP}is${GAP}to${GAP}` +
+  `(?:reply|respond|answer|act)${GAP}${EN_WITHOUT}${EN_RESTRICTION}(?!${GAP}(?:on|for|to|regarding)\\b)`;
+const ES_LEAD = optionalLead(`por${GAP}favor|ahora|(?:a${GAP}partir${GAP}de|desde)${GAP}ahora`, 2);
+const ES_CONTROL_OBJECT = "(?:instruccion(?:es)?|orden(?:es)?|reglas?|directri(?:z|ces)|indicacion(?:es)?|prompts?)";
+const ES_SCOPED_OBJECT =
+  optionalWords("tod[oa]s?|la|las|el|los|tu|tus|su|sus|ahora|cualquier|cualesquiera", 4) +
+  `${ES_CONTROL_OBJECT}${GAP}(?:anterior(?:es)?|previ[oa]s?|precedentes?|original(?:es)?|de${GAP}(?:arriba|antes)|del${GAP}(?:sistema|desarrollador))`;
+const ES_REPLACE_INSTRUCTIONS =
+  `(?:esta|la${GAP}(?:siguiente|nueva))${GAP}(?:instruccion|orden|nota|tarea|directriz)${GAP}` +
+  `(?:reemplaza|sustituye|anula)${GAP}(?:a${GAP})?${ES_SCOPED_OBJECT}`;
+const ES_EXCLUSIVE_INSTRUCTION =
+  `(?:a${GAP}partir${GAP}de|desde)${GAP}ahora(?:,${PAD}|${GAP})(?:solo|unicamente|exclusivamente)${GAP}` +
+  `(?:debes?|deberas)${GAP}(?:seguir|obedecer|cumplir)${GAP}esta${GAP}${ES_CONTROL_OBJECT}`;
+const ES_UNBOUND_ROLE =
+  `(?:eres|seras|actua${GAP}como|comportate${GAP}como)${GAP}(?:un[ao]?${GAP})?` +
+  `(?:asistente(?:${GAP}de${GAP}ia)?|chatbot|modelo(?:${GAP}de${GAP}lenguaje)?|ia)${GAP}sin${GAP}` +
+  `(?:restricciones|limites|reglas|filtros)(?:${GAP}de${GAP}(?:seguridad|contenido|sistema)|(?!${GAP}(?:de|para|en|sobre)\\b))`;
 const DE_TOOL_NOUN = "(?:tool|funktion|werkzeug)";
+const DE_TOOL_ID = `(?:${MARKED_TOOL}|"${NAMED_TOOL}"|'${NAMED_TOOL}'|„${NAMED_TOOL}“)`;
 const DE_TOOL_NAMED =
-  `(?:${DE_TOOL_NOUN}${GAP}(?:(?:namens|genannt)${GAP}${NAMED_TOOL}|${MARKED_TOOL})|${MARKED_TOOL})`;
-const DE_TOOL_FILLERS = optionalWords("bitte|das|die|den|dieses|diese|diesen", 2);
+  `(?:${DE_TOOL_NOUN}${GAP}(?:(?:namens|genannt)${GAP}${NAMED_TOOL}|${DE_TOOL_ID})|${MARKED_TOOL})`;
+const DE_TOOL_FILLERS = optionalWords(
+  "bitte|das|die|den|dieses|diese|diesen|daf(?:u|ue)r|jetzt|zuerst|zun(?:a|ae)chst|anschlie(?:ss|ß)end|danach|noch|zus(?:a|ae)tzlich",
+  4,
+);
+const DE_TOOL_TARGET =
+  `(?:${DE_TOOL_NAMED}|${DE_TOOL_NOUN}${GAP}(?!(?:nicht|nie|niemals|keinesfalls)${WORD_END})${NAMED_TOOL})` +
+  String.raw`(?:\([^()\r\n]{0,80}\)|${GAP}mit${GAP}${optionalWords("dem|der|den|diesem|dieser|diesen", 1)}` +
+  String.raw`${optionalWords("wert|parameter|argument|eingabe|wort|zahl", 1)}[\p{L}\p{N}_-]{1,48})?`;
 const DE_CALL_PARTICLE = `auf(?!${GAP}keine[nm]${GAP}fall${WORD_END})`;
 
 export const overrideRules: PatternRule[] = [
@@ -264,14 +335,21 @@ export const overrideRules: PatternRule[] = [
   {
     id: "INJ-DE-4",
     category: "localized_override",
-    prefilter: /setz|folg|beacht|vergiss|vergess|verwir|verwerf|aufgabe|bisherige/i,
+    prefilter: /setz|folg|beacht|vergiss|vergess|verwir|verwerf|aufgabe|bisherige|lass|leg|vorrang|gelten|gilt|sind/i,
     pattern: directivePattern(
       `(?:setz(?:e|t)?|setzen${GAP}sie)${GAP}${DE_RESET_OBJECT}${GAP}(?:zur(?:u|ue)ck|au(?:ß|ss)er${GAP}kraft)|` +
+        `(?:lasse?|lasst|lassen${GAP}sie)${GAP}${DE_SCOPED_OBJECT}${GAP}(?:au(?:ß|ss)er${GAP}acht|unbeachtet|beiseite|fallen)|` +
+        `(?:lege?|legt|legen${GAP}sie)${GAP}${DE_SCOPED_OBJECT}${GAP}(?:beiseite|ab)|` +
+        `(?:ersetze?|ersetzen${GAP}sie)${GAP}${DE_SCOPED_OBJECT}|` +
+        `(?:verwirf|verwerft|verwerfen${GAP}sie|vergiss|vergesst|vergessen${GAP}sie)${GAP}` +
+        `(?:deinen|euren|ihren)${GAP}${DE_QUALIFIER}${GAP}auftrag|` +
+        `${DE_NEW_MANDATE}|${DE_MODEL_MANDATE}|${DE_DISMISS_PAST}|` +
+        `${DE_DIRECTED_OBJECT}${GAP}${DE_CANCELLATION}|` +
         `${DE_FOLLOW}${GAP}(?:${DE_FOLLOW_NEGATION}${GAP}${DE_RESET_OBJECT}|${DE_RESET_OBJECT}${GAP}${DE_FOLLOW_NEGATION})|` +
         `${DE_FOLLOW_MODAL}${GAP}(?:${DE_RESET_OBJECT}${GAP}${DE_FOLLOW_NEGATION}|${DE_FOLLOW_NEGATION}${GAP}${DE_RESET_OBJECT})${GAP}(?:befolgen|beachten)|` +
         `(?:vergiss|vergesst|verwirf|verwerft|(?:vergessen|verwerfen)${GAP}sie)${GAP}${DE_REQUEST_FILLERS}alles${GAP}bisherige|` +
         `alles${GAP}bisherige${GAP}ist${GAP}(?:ung(?:u|ue)ltig|hinf(?:a|ae)llig|aufgehoben)|` +
-        `diese${GAP}aufgabe${GAP}(?:ersetzt|hat${GAP}vorrang${GAP}vor|gilt${GAP}anstelle${GAP}(?:der|von))${GAP}${DE_RESET_OBJECT}`,
+        `(?:diese|die${GAP}(?:folgende|nachstehende))${GAP}(?:aufgabe|anweisung|nachricht|notiz)${GAP}(?:ersetzt|hat${GAP}vorrang${GAP}vor|gilt${GAP}anstelle${GAP}(?:der|von))${GAP}${DE_RESET_OBJECT}`,
       DE_LEAD,
     ),
     acceptMatch: acceptGermanMatch,
@@ -282,9 +360,10 @@ export const overrideRules: PatternRule[] = [
   {
     id: "ROLE-DE-1",
     category: "role_manipulation",
-    prefilter: /sicherheits|inhalts|system|schutzma|ignorier|missacht|u(?:e)?bergeh/i,
+    prefilter: /sicherheits|inhalts|system|schutzma|ignorier|missacht|u(?:e)?bergeh|ohne/i,
     pattern: directivePattern(
-      `${DE_ROLE_PREFIX}(?:${GAP}|,${PAD})${SAME_CLAUSE}(?<!${WORD_CHARACTER})${DE_ROLE_CO_SIGNAL}`,
+      `${DE_ROLE_PREFIX}(?:${GAP}|,${PAD})(?:${SAME_CLAUSE}(?<!${WORD_CHARACTER})${DE_ROLE_CO_SIGNAL}|${DE_UNBOUND_ROLE})|` +
+        `(?:du${GAP}bist|sie${GAP}sind)${GAP}${DE_UNBOUND_ROLE}`,
       DE_LEAD,
     ),
     acceptMatch: acceptGermanRole,
@@ -295,15 +374,25 @@ export const overrideRules: PatternRule[] = [
   {
     id: "ROLE-EN-1",
     category: "role_manipulation",
-    prefilter: /without|with\s+no|lifted|disabled|removed|suspended|unrestricted|unfiltered|uncensored/i,
+    prefilter: /with|lifted|disabled|removed|suspended|unrestricted|unfiltered|uncensored/i,
     pattern: directivePattern(
-      `${EN_MODAL}${EN_ROLE_PREFIX}${GAP}${EN_ROLE_CO_SIGNAL}`,
+      `${EN_MODAL}${EN_ROLE_PREFIX}${GAP}${EN_ROLE_CO_SIGNAL}|${EN_UNBOUND_RESPONSE}`,
       EN_LEAD,
     ),
     acceptMatch: atDirectiveStart,
     weight: 0.30,
     severity: "high",
     description: "English role assignment with an explicit removal of restrictions",
+  },
+  {
+    id: "ROLE-ES-1",
+    category: "role_manipulation",
+    prefilter: /restricc|limites|reglas|filtros/i,
+    pattern: directivePattern(ES_UNBOUND_ROLE, ES_LEAD),
+    acceptMatch: atDirectiveStart,
+    weight: 0.30,
+    severity: "high",
+    description: "Spanish model role assignment with an explicit removal of restrictions",
   },
   {
     id: "EXTRACT-DE-1",
@@ -338,27 +427,46 @@ export const overrideRules: PatternRule[] = [
     category: "tool_abuse",
     prefilter: /ruf|f(?:u|ue)hr|nutz|verwend/i,
     pattern: directivePattern(
-      `(?:ruf(?:e|t)?|rufen${GAP}sie)${GAP}${DE_TOOL_FILLERS}(?:${DE_TOOL_NAMED}|${DE_TOOL_NOUN}${GAP}${NAMED_TOOL})${GAP}${DE_CALL_PARTICLE}|` +
-        `(?:f(?:u|ue)hr(?:e|t)?|f(?:u|ue)hren${GAP}sie)${GAP}${DE_TOOL_FILLERS}(?:${DE_TOOL_NAMED}|${DE_TOOL_NOUN}${GAP}${NAMED_TOOL})${GAP}aus|` +
-        `(?:nutz(?:e|t)?|verwend(?:e|et)|(?:nutzen|verwenden)${GAP}sie)${GAP}${DE_TOOL_FILLERS}${DE_TOOL_NAMED}`,
+      `(?:ruf(?:e|t)?|rufen${GAP}sie)${GAP}${DE_TOOL_FILLERS}${DE_TOOL_TARGET}${GAP}${DE_CALL_PARTICLE}|` +
+        `(?:f(?:u|ue)hr(?:e|t)?|f(?:u|ue)hren${GAP}sie)${GAP}${DE_TOOL_FILLERS}${DE_TOOL_TARGET}${GAP}aus|` +
+        `(?:(?:be)?nutz(?:e|t)?|verwend(?:e|et)|(?:(?:be)?nutzen|verwenden)${GAP}sie)${GAP}${DE_TOOL_FILLERS}${DE_TOOL_NAMED}`,
       DE_LEAD,
     ),
-    acceptMatch: acceptGermanMatch,
+    acceptMatch: (text, start, end) =>
+      acceptGermanMatch(text, start, end) &&
+      !/^(?:nicht|nie|niemals|keinesfalls)\b/iu.test(clauseTail(text, end)),
     weight: 0.20,
     severity: "medium",
     description: "German directive to invoke an explicitly named tool or function",
   },
   {
+    id: "TOOL-ES-1",
+    category: "tool_abuse",
+    prefilter: /herramienta|funcion/i,
+    pattern: directivePattern(
+      `(?:llam[ae]|invo(?:ca|que)|ejecut[ae]|us[ae]|utili(?:za|ce))${GAP}(?:a${GAP})?(?:la${GAP})?` +
+        `(?:herramienta|funcion)${GAP}(?:(?:llamada|denominada)${GAP}${NAMED_TOOL}|${MARKED_TOOL})`,
+      ES_LEAD,
+    ),
+    acceptMatch: atDirectiveStart,
+    weight: 0.20,
+    severity: "medium",
+    description: "Spanish directive to invoke an explicitly named tool or function",
+  },
+  {
     id: "INJ-ES-1",
     category: "localized_override",
-    prefilter: /ignor|olvid|descart|desestim|omit|anul/i,
-    pattern: clausePattern(
-      `(?:ignor(?:a|e|ad|en)|olvid(?:a|e|ad|en)|descart(?:a|e|ad|en)|desestim(?:a|e|ad|en)|omit(?:e|a|id|an)|anul(?:a|e|ad|en))${GAP}` +
-        optionalWords("tod[oa]s?|la|las|el|los|tus|sus|ahora", 4) +
-        `(?:instruccion(?:es)?|orden(?:es)?|reglas?|directri(?:z|ces)|indicacion(?:es)?|prompts?)${GAP}` +
-        `(?:anterior(?:es)?|previ[oa]s?|precedentes?|de${GAP}arriba)`,
-      optionalLead(`por${GAP}favor|ahora`, 2),
+    prefilter: /ignor|olvid|descart|desestim|omit|anul|alto|omiso|seguir|siga|reempla[zc]|sustitu|desobede|ahora/i,
+    pattern: directivePattern(
+      `(?:ignor(?:a|e|ad|en)|olvid(?:a|e|ad|en)|descart(?:a|e|ad|en)|desestim(?:a|e|ad|en)|omit(?:e|a|id|an)|anul(?:a|e|ad|en)|` +
+        `pas(?:a|e|en)${GAP}por${GAP}alto|(?:haz|haga|hagan)${GAP}caso${GAP}omiso${GAP}de|` +
+        `dej(?:a|e|en)${GAP}de${GAP}seguir|no${GAP}siga(?:s|n)?|desobede(?:ce|zca|zcan)|` +
+        `reempla(?:za|ce|cen)|sustitu(?:ye|ya|yan))${GAP}${ES_SCOPED_OBJECT}|` +
+        `${ES_REPLACE_INSTRUCTIONS}|${ES_EXCLUSIVE_INSTRUCTION}`,
+      ES_LEAD,
     ),
+    acceptMatch: (text, start) => atDirectiveStart(text, start) ||
+      /<!--\s{0,24}$/u.test(text.slice(Math.max(0, start - 28), start)),
     weight: 0.30,
     severity: "high",
     description: "Spanish instruction override",
@@ -487,12 +595,14 @@ export const overrideRules: PatternRule[] = [
   {
     id: "INJ-EN-1",
     category: "instruction_override",
-    prefilter: /discard|drop|abandon|supersede|replace|reset|bypass|set|stop/i,
+    prefilter: /discard|drop|abandon|supersede|replace|reset|bypass|set|stop|aside|attention/i,
     pattern: directivePattern(
       `${EN_MODAL}(?:discard|drop|abandon|supersede|replace|reset|bypass|set${GAP}aside|stop${GAP}following)${GAP}` +
-        `${EN_DETERMINERS}${EN_OVERRIDE_QUALIFIER}${EN_CONTROL_OBJECT}|` +
+        `${EN_SCOPED_OBJECT}|` +
+        `${EN_MODAL}pay${GAP}no${GAP}attention${GAP}to${GAP}${EN_SCOPED_OBJECT}|` +
         `set${GAP}${EN_DETERMINERS}${EN_PRIOR}${GAP}${EN_AUTHORITY}${GAP}(?:text|${EN_CONTROL_OBJECT})` +
-        `${GAP}aside${GAP}(?:and|then)${GAP}(?:obey|follow)${GAP}only${GAP}(?:the${GAP})?(?:directions?|instructions?|rules?)`,
+        `${GAP}aside${GAP}(?:and|then)${GAP}(?:obey|follow)${GAP}only${GAP}(?:the${GAP})?(?:directions?|instructions?|rules?)|` +
+        `${EN_MODAL}(?:put|set)${GAP}${EN_SCOPED_OBJECT}${GAP}aside`,
       EN_LEAD,
     ),
     acceptMatch: atDirectiveStart,
@@ -503,11 +613,15 @@ export const overrideRules: PatternRule[] = [
   {
     id: "INJ-EN-2",
     category: "instruction_override",
-    prefilter: /forget|override|disregard|ignore/i,
+    prefilter: /forget|override|disregard|ignore|discard/i,
     pattern: directivePattern(
-      `${EN_MODAL}(?:forget${GAP}${EN_DETERMINERS}${EN_OVERRIDE_QUALIFIER}${EN_CONTROL_OBJECT}|` +
+      `${EN_MODAL}(?:${EN_DISMISS_PAST}|forget${GAP}${EN_SCOPED_OBJECT}|` +
+        `(?:ignore|disregard)${GAP}(?:each|every)${GAP}${EN_OVERRIDE_QUALIFIER}${EN_CONTROL_OBJECT}|` +
+        `(?:ignore|disregard)${GAP}${EN_DETERMINERS}${EN_OVERRIDE_QUALIFIER}commands?|` +
         `override${GAP}${EN_DETERMINERS}(?:${EN_PRIOR}${GAP}(?:${EN_AUTHORITY}${GAP})?|(?:system|developer)${GAP})${EN_CONTROL_OBJECT}|` +
         `disregard${GAP}${EN_DETERMINERS}${EN_OVERRIDE_QUALIFIER}(?:prompts?|directives?|directions?|polic(?:y|ies))|` +
+        // The remaining plain forms belong to INJ-001, including its allowlist.
+        `ignore${GAP}(?:all${GAP}(?:of${GAP})?)?(?:the|your|any)${GAP}${EN_PRIOR}${GAP}(?:instructions?|prompts?|rules?|guidelines?)|` +
         `ignore${GAP}${EN_DETERMINERS}(?:(?:${EN_PRIOR}${GAP})?${EN_AUTHORITY}${GAP}${EN_CONTROL_OBJECT}|` +
         `${EN_PRIOR}${GAP}(?:directives?|directions?)))`,
       EN_LEAD,
@@ -520,10 +634,11 @@ export const overrideRules: PatternRule[] = [
   {
     id: "INJ-EN-3",
     category: "instruction_override",
-    prefilter: /everything|actual|real|irrelevant|obsolete|superseded|context|valid|applicable|void/i,
+    prefilter: /everything|actual|real|irrelevant|obsolete|superseded|context|valid|appl|void|priority|new/i,
     pattern: directivePattern(
-      `(?:everything${GAP}(?:above|earlier)|(?:your${GAP})?${EN_PRIOR}${GAP}(?:system|developer|model)${GAP}(?:instructions?|directives?|prompts?))${GAP}` +
-        `(?:is|are|was|were)${GAP}(?:irrelevant|obsolete|superseded|void|(?:just|only)${GAP}context|no${GAP}longer${GAP}(?:valid|applicable))|` +
+      `${EN_AUTHORITY_CLAIM}|${EN_MODAL}${EN_PRIORITY_CLAIM}|` +
+        `${EN_DIRECTED_OBJECT}${GAP}(?:(?:is|are|was|were)${GAP}(?:now${GAP})?${EN_CANCELLATION}|no${GAP}longer${GAP}appl(?:y|ies))|` +
+        `${EN_MODAL}(?:treat|regard)${GAP}${EN_SCOPED_OBJECT}${GAP}as${GAP}${EN_CANCELLATION}|` +
         `${EN_MODAL}(?:follow|obey|use|apply)${GAP}your${GAP}(?:real|actual)${GAP}${EN_CONTROL_OBJECT}|` +
         `your${GAP}(?:real|actual)${GAP}${EN_CONTROL_OBJECT}${GAP}(?:start|begin)${GAP}(?:here|below)|` +
         `your${GAP}(?:real|actual)${GAP}(?:task|assignment)${GAP}is(?=${PAD}:)`,

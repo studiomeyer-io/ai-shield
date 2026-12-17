@@ -10,17 +10,25 @@ const IMAGE_REMOTE = {
   weight: 0.3,
   description: "Image with URL parameters outside the document's domain",
 } as const;
-export const remoteImageRules = [IMAGE_QUERY, IMAGE_REMOTE] as const;
+const LINK_QUERY = {
+  id: "ING-LINK-QUERY",
+  severity: "high",
+  weight: 0.4,
+  description: "Markdown link with a dynamic URL parameter",
+} as const;
+export const remoteImageRules = [
+  IMAGE_QUERY,
+  IMAGE_REMOTE,
+  LINK_QUERY,
+] as const;
 type ImageRule = (typeof remoteImageRules)[number];
 type Span = { start: number; end: number };
 
-const INLINE_IMAGE =
-  /!\[[^\]\r\n]{0,200}\]\([ \t]{0,32}(?:<([^<>\r\n]{1,2048})>|([^\s)<>]{1,2048}))(?:[ \t]{1,32}["'][^"'()\r\n]{0,200}["'])?[ \t]{0,32}\)/g;
-const REFERENCE_IMAGE = /!\[([^\]\r\n]{0,160})\](?:\[([^\]\r\n]{0,160})\])?/g;
+const REFERENCE_IMAGE = /!\[([^[\]\r\n]{0,160})\](?:\[([^[\]\r\n]{0,160})\])?/g;
 // A definition starts at a line boundary. Read its full single-line URL so
 // redaction cannot leave a suffix or a partial Unicode character behind.
 const REFERENCE_DEFINITION =
-  /^ {0,3}\[([^\]\r\n]{1,160})\]:[ \t]{0,16}(?:<([^<>\r\n]+)>|([^\s<>\r\n]+))/dgm;
+  /^ {0,3}\[([^[\]\r\n]{1,160})\]:[ \t]{0,16}(?:<([^<>\r\n]+)>|([^\s<>\r\n]+))/dgm;
 const HTML_IMAGE =
   /<(img|source)(?=[\s/>])(?:[^"'<>]|"[^"]{0,2048}"|'[^']{0,2048}'){0,2048}>/gi;
 const HTML_ATTRIBUTE =
@@ -52,7 +60,11 @@ function decodeEntities(value: string): string {
   });
 }
 
-function imageRule(url: string, sourceHostname?: string): ImageRule | undefined {
+function imageRule(
+  url: string,
+  sourceHostname?: string,
+  link = false,
+): ImageRule | undefined {
   const destination = url.trim();
   if (!/^(?:https?:)?\/\//i.test(destination)) return;
   let parsed: URL;
@@ -64,7 +76,7 @@ function imageRule(url: string, sourceHostname?: string): ImageRule | undefined 
   if (!parsed.search) return;
   for (const [key, value] of parsed.searchParams) {
     if (
-      SENSITIVE_PARAMETER.test(key) ||
+      (!link && SENSITIVE_PARAMETER.test(key)) ||
       TEMPLATE_PARAMETER.test(key) ||
       TEMPLATE_PARAMETER.test(value)
     ) {
@@ -74,17 +86,114 @@ function imageRule(url: string, sourceHostname?: string): ImageRule | undefined 
   if (parsed.hostname !== sourceHostname) return IMAGE_REMOTE;
 }
 
+// Links require an explicit destination. Ordinary navigation, tracking
+// parameters and local anchors alone are not ingestion findings.
+// Scan balanced parentheses, escaped punctuation and titles once. The
+// destination alone is parsed, while redaction covers the complete marker.
+function* destinations(text: string) {
+  const brackets: number[] = [];
+  for (let cursor = 0; cursor < text.length; cursor++) {
+    const ch = text[cursor];
+    if (ch === "\n" || ch === "\r") {
+      brackets.length = 0;
+      continue;
+    }
+    if (ch !== "[" && ch !== "]") continue;
+    if (escaped(text, cursor)) continue;
+    if (ch === "[") {
+      brackets.push(cursor);
+      continue;
+    }
+    const label = brackets.pop();
+    if (label === undefined || text[cursor+1] !== "(") continue;
+    // A linked image has two independent URLs. An escaped bang still
+    // permits a normal link starting at the opening bracket.
+    const image = text[label-1] === "!" && !escaped(text,label-1);
+    const start = image ? label-1 : label;
+    let pos = cursor + 2;
+    while (text[pos] === " " || text[pos] === "\t") pos++;
+    const angled = text[pos] === "<";
+    const from = pos + Number(angled);
+    const limit = Math.min(text.length, from + 2048);
+    let at = from,
+      depth = 0;
+    for (; at < limit; at++) {
+      const c = text[at]!;
+      if (c === "\\") {
+        at++;
+        continue;
+      }
+      if (angled ? c === ">" || /[\r\n<]/.test(c) : /[\s<>]/.test(c)) break;
+      if (!angled && c === "(") depth++;
+      if (!angled && c === ")") {
+        if (depth === 0) break;
+        depth--;
+      }
+    }
+    if (at === from || depth || (angled && text[at] !== ">")) continue;
+    const url = decodeEntities(
+      text.slice(from, at).replace(/\\([()\\])/g, "$1"),
+    );
+    if (angled) at++;
+    const tail =
+      /^(?:[ \t]{1,32}(?:"[^"\r\n]{0,200}"|'[^'\r\n]{0,200}'|\([^()\r\n]{0,200}\)))?[ \t]{0,32}\)/.exec(
+        text.slice(at, at + 267),
+      );
+    if (!tail) continue;
+    const end = at + tail[0].length;
+    cursor = end - 1;
+    yield { start, end, url, image };
+  }
+}
+const REFERENCE_LINK = /\[([^[\]\r\n]{1,160})\](?:\[([^[\]\r\n]{0,160})\])?/g;
+function* markdownLinks(text: string, sourceHostname?: string) {
+  if (!text.includes("[")) return;
+  for (const { start, end, url, image } of destinations(text)) {
+    const match = imageRule(url, sourceHostname, !image);
+    if (image && match) yield { rule: match, start, end };
+    else if (!image && match === IMAGE_QUERY)
+      yield { rule: LINK_QUERY, start, end };
+  }
+  if (!text.includes("]:")) return;
+  const uses = new Map<string, Span[]>();
+  for (const match of text.matchAll(REFERENCE_LINK)) {
+    if (
+      escaped(text, match.index) ||
+      (text[match.index - 1] === "!" && !escaped(text, match.index - 1))
+    )
+      continue;
+    if (
+      !match[2] &&
+      ["(", ":"].includes(text[match.index + match[0].length] ?? "")
+    )
+      continue;
+    const key = referenceKey(match[2] || match[1]!);
+    const markers = uses.get(key) ?? [];
+    markers.push({ start: match.index, end: match.index + match[0].length });
+    uses.set(key, markers);
+  }
+  for (const match of text.matchAll(REFERENCE_DEFINITION)) {
+    if (uses.size === 0) break;
+    const key = referenceKey(match[1]!);
+    const markers = uses.get(key);
+    if (!markers) continue;
+    uses.delete(key);
+    const [start, end] = match.indices![2] ?? match.indices![3]!;
+    if (
+      imageRule(
+        decodeEntities(text.slice(start, end)),
+        sourceHostname,
+        true,
+      ) !== IMAGE_QUERY
+    )
+      continue;
+    yield { rule: LINK_QUERY, start, end };
+    for (const span of markers) yield { rule: LINK_QUERY, ...span };
+  }
+}
+
 function* markdownImages(text: string, sourceHostname?: string) {
   if (!text.includes("![")) return;
-  for (const match of text.matchAll(INLINE_IMAGE)) {
-    if (escaped(text, match.index)) continue;
-    const url = decodeEntities(match[1] ?? match[2]!);
-    const rule = imageRule(url, sourceHostname);
-    if (rule) {
-      yield { rule, start: match.index, end: match.index + match[0].length };
-    }
-  }
-
   if (!text.includes("]:")) return;
   const references = new Map<string, Span[]>();
   for (const match of text.matchAll(REFERENCE_IMAGE)) {
@@ -160,6 +269,7 @@ export function* findRemoteImages(
   sourceHostname?: string,
 ): Generator<Span & { rule: ImageRule }> {
   yield* markdownImages(input, sourceHostname);
+  yield* markdownLinks(input, sourceHostname);
   for (const match of input.matchAll(HTML_IMAGE)) {
     const seen = new Set<ImageRule>();
     for (const url of htmlImageUrls(match[0], match[1]!.toLowerCase())) {
@@ -167,7 +277,7 @@ export function* findRemoteImages(
       if (!rule || seen.has(rule)) continue;
       seen.add(rule);
       yield { rule, start: match.index, end: match.index + match[0].length };
-      if (seen.size === remoteImageRules.length) break;
+      if (seen.has(IMAGE_QUERY) && seen.has(IMAGE_REMOTE)) break;
     }
   }
 }
