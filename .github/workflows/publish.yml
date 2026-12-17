@@ -198,16 +198,18 @@ jobs:
               "$RUNNER_TEMP/npm-release/$package-$RELEASE_VERSION.tgz"
           done
 
+          verification_deadline=$((SECONDS + 600))
           for package in "${packages[@]}"; do
             archive="$RUNNER_TEMP/npm-release/$package-$RELEASE_VERSION.tgz"
-            for attempt in 1 2 3 4 5; do
+            # npm can acknowledge a signed upload minutes before its metadata is public.
+            for attempt in {1..61}; do
               status=$(fetch_version "$package")
               if [[ "$status" == 200 ]] && check_version "$package" "$archive"; then break; fi
-              if [[ "$attempt" == 5 ]]; then
+              if (( SECONDS >= verification_deadline || attempt == 61 )); then
                 echo "::error::Could not verify $package@$RELEASE_VERSION with provenance."
                 exit 1
               fi
-              sleep 3
+              sleep 10
             done
           done
 

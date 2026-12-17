@@ -5,7 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-12-17
+
+All eight packages are available at version 0.6.0 with [npm provenance](https://www.npmjs.com/package/ai-shield-core/v/0.6.0). The [release build](https://github.com/studiomeyer-io/ai-shield/actions/runs/50132858490) used commit `5a2f032a649c6bc59ddbc8176f04d91756b67cca`.
+
+### Upgrading pinned consumers
+
+Run `npm install --save-exact ai-shield-core@0.6.0` and update each installed adapter to the same exact version. Commit the lockfile. Test decisions on representative text and check any client that parses prompt boundaries. Use the structured source ranges for citations. Keep authorization checks separate from the scanner.
+
+The default UTF-8 input limit is 262,144 bytes. Oversized ingestion fails closed with `INPUT-SIZE` and empty output. For long documents, scan bounded passages with their surrounding context. Source boundaries change on every call. Prompt assembly omits blocked segments by default. Review consumers that assumed the previous fixed delimiter or retained blocked segments.
+
+The 358 development fixtures include one missed separator example, four warnings on benign documents and no benign blocks. These figures measure the checked-in cases. Scanner output alone cannot establish that content is safe to execute.
 
 ### Middleware
 
