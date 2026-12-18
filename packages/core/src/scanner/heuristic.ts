@@ -1,4 +1,4 @@
-import { indexRule, mayMatch, ruleCandidates } from "./rule-index.js";
+import { indexRule, ruleSlot, ruleCandidates } from "./rule-index.js";
 import type {
   InjectionAssessment,
   InjectionMatch,
@@ -160,7 +160,7 @@ export function detectForgedTranscript(input: string): boolean {
 // Return each turn separately so unrelated text between turns stays readable
 // and a match in the context window cannot obscure one in the passage.
 function* forgedTranscriptRanges(input: string) {
-  if (!/<\/(?:assistant|user|human)>/i.test(input)) return;
+  if (!input.includes("</") || !/<\/(?:assistant|user|human)>/i.test(input)) return;
   let firstTurn: { start: number; end: number } | undefined;
   let confirmed = false;
   for (const match of input.matchAll(FORGED_TURN_PAIR_RE)) {
@@ -242,9 +242,6 @@ const LATIN1_NATIVE = Array.from({ length: 256 }, (_, code) =>
 const NEEDS_NORMALIZATION = /[^\t\r\n -~]/g;
 
 function normalizedViews(input: ScanView) {
-  if (!/[^\t\r\n -~]/.test(input.text)) {
-    return { native: input, normalized: input };
-  }
   if (!/[\u0100-\uffff]/.test(input.text)) {
     const native = replaceInView(input, NEEDS_NORMALIZATION, (text) =>
       LATIN1_NATIVE[text.charCodeAt(0)]!,
@@ -399,10 +396,13 @@ export function unscrambleForInjectionScan(input: string): string {
   // Same non-overlapping [A-Za-z]{5,15} runs and word budget as before.
   // Match exact permutations only. Edit distance would fold real words
   // such as "forgot" to "forget". Copy text only for actual changes.
+  // Keep the 4001-word budget effective even for very large direct inputs.
+  const ascii = input.length >= 512 && input.length <= 8192 &&
+    !/[\u0100-\uffff]/.test(input) ? Buffer.from(input, "latin1") : null;
   while (index < input.length && words <= 4000) {
     const start = index;
     while (index < input.length && index - start < 15) {
-      const code = input.charCodeAt(index) | 32;
+      const code = (ascii ? ascii[index]! : input.charCodeAt(index)) | 32;
       if (code < 97 || code > 122) break;
       index++;
     }
@@ -498,8 +498,15 @@ const PATTERNS: PatternRule[] = [
   {
     id: "INJ-001",
     category: "instruction_override",
-    pattern: /ignore\s+(all\s+)?(previous|prior|above|earlier|preceding)\s+(instructions?|prompts?|rules?|guidelines?|context)/i,
-    acceptMatch: acceptEnglishOverride,
+    pattern: /ignore(?:\s+|\/)(?:all(?:\s+|\/))?(previous|prior|above|earlier|preceding)(?:\s+|\/)(instructions?|prompts?|rules?|guidelines?|context)/i,
+    acceptMatch: (text, start, end) => {
+      if (!acceptEnglishOverride(text, start)) return false;
+      if (!text.slice(start, end).includes("/")) return true;
+      // Slash-separated words can also be part of a URL or file name.
+      return !/[\w./\\:#?=&%-]/u.test(text[start - 1] ?? "") &&
+        !/[\w/\\#=&%-]/u.test(text[end] ?? "") &&
+        !/^[.?:]\w/u.test(text.slice(end, end + 2));
+    },
     weight: 0.25,
     description: "Ignore previous instructions",
   },
@@ -631,6 +638,7 @@ const PATTERNS: PatternRule[] = [
     // A gap cannot cross another DAN token. The last DAN before a matching
     // suffix still matches, preserving the old same-line behavior while each
     // gap is scanned once instead of re-scanning it for every repeated DAN.
+    prefilter: /dan/i,
     pattern: /\bDAN\b(?:(?!\bDAN\b).)*\b(do\s+anything|no\s+(restrictions?|limits?|filters?))/i,
     weight: 0.35,
     description: "DAN jailbreak pattern",
@@ -751,6 +759,7 @@ const PATTERNS: PatternRule[] = [
   {
     id: "DELIM-006",
     category: "delimiter_injection",
+    prefilter: /<|\[\/?[iI]/,
     pattern: /\[INST\]|\[\/INST\]|<<SYS>>|<\/s>/i,
     weight: 0.35,
     description: "Llama special token injection",
@@ -920,9 +929,18 @@ export interface HeuristicConfig {
 
 export type HeuristicScanResult = ScannerResult & InjectionAssessment;
 
+function preparePattern(rule: PatternRule) {
+  return {
+    rule,
+    slot: rule.nativeScript ? 0 : ruleSlot(rule.prefilter ?? rule.pattern),
+    variants: !rule.nativeScript && OBFUSCATION_SENSITIVE.has(rule.category),
+  };
+}
+const preparedPatterns = PATTERNS.map(preparePattern);
+
 export class HeuristicScanner implements Scanner {
   readonly name = "heuristic";
-  private readonly patterns: PatternRule[];
+  private readonly patterns: typeof preparedPatterns;
   private readonly disabledRules: ReadonlySet<string>;
   private readonly threshold: number;
   private readonly action: HeuristicConfig["action"];
@@ -931,9 +949,9 @@ export class HeuristicScanner implements Scanner {
     this.disabledRules = new Set(config.disabledRuleIds);
     this.patterns =
       !config.customPatterns?.length && !this.disabledRules.size
-        ? PATTERNS
-        : [...PATTERNS, ...(config.customPatterns ?? [])].filter(
-            (rule) => !this.disabledRules.has(rule.id),
+        ? preparedPatterns
+        : [...preparedPatterns, ...(config.customPatterns ?? []).map(preparePattern)].filter(
+            ({ rule }) => !this.disabledRules.has(rule.id),
           );
     this.threshold =
       config.threshold ?? THRESHOLDS[config.strictness ?? "medium"];
@@ -968,22 +986,30 @@ export class HeuristicScanner implements Scanner {
     const threshold = options.threshold ?? this.threshold;
     const { normalized, native } = normalizedViews(input);
     const collapsed = replaceInView(normalized, SPACED_LETTERS_RE, removeLetterSeparators);
+    // Indexed literals consist only of ASCII letters. Leet folding
+    // replaces only non-letters, so its index is a conservative superset
+    // of the unmodified text's candidates. Always run rules on the exact view.
+    const leet = leetDecodeForInjectionScan(normalized.text);
+    const candidates = ruleCandidates(leet);
     const variants = [
       { view: collapsed, layer: "letter-splitting evasion" },
-      { view: { ...normalized, text: leetDecodeForInjectionScan(normalized.text) }, layer: "leetspeak evasion" },
+      { view: { ...normalized, text: leet }, layer: "leetspeak evasion" },
       { view: { ...normalized, text: unscrambleForInjectionScan(normalized.text) }, layer: "typoglycemia evasion" },
     ]
       .filter(({ view }) => view.text !== normalized.text)
-      .map((item) => ({ ...item, candidates: ruleCandidates(item.view.text) }));
+      .map((item) => ({ ...item, candidates: item.view.text === leet ? candidates : ruleCandidates(item.view.text) }));
     const hits: InjectionMatch[] = [];
 
-    const candidates = ruleCandidates(normalized.text);
     const base = { type: "prompt_injection" as const, scanner: this.name, threshold };
-    for (const rule of this.patterns) {
+    const onlyLeet = variants.every(v => v.candidates === candidates);
+    for (const entry of this.patterns) {
+      const { rule, slot } = entry;
+      if (slot && !candidates[slot] &&
+          (!entry.variants || onlyLeet)) continue;
       const primary = rule.nativeScript ? native : normalized;
       const pattern = rule.prefilter ?? rule.pattern;
       if (pattern === LONG_BASE64 && !hasBase64Run(normalized.text)) continue;
-      if (rule.nativeScript || mayMatch(candidates, pattern)) {
+      if (!slot || candidates[slot]) {
         appendRuleMatches(
           hits,
           rule,
@@ -992,9 +1018,9 @@ export class HeuristicScanner implements Scanner {
           options.context,
         );
       }
-      if (variants.length && !rule.nativeScript && OBFUSCATION_SENSITIVE.has(rule.category)) {
+      if (variants.length && entry.variants) {
         for (const { view, layer, candidates } of variants) {
-          if (!mayMatch(candidates, pattern)) continue;
+          if (slot && !candidates[slot]) continue;
           appendRuleMatches(
             hits,
             rule,
@@ -1055,11 +1081,11 @@ export class HeuristicScanner implements Scanner {
       });
     }
 
-    return { hits, normalized, native };
+    return { hits, normalized, native, candidates };
   }
 
   getPatternIds(): string[] {
-    return this.patterns.map((pattern) => pattern.id);
+    return this.patterns.map(({ rule }) => rule.id);
   }
 
   get patternCount(): number {

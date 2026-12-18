@@ -139,18 +139,18 @@ User Input → [AI Shield Scanner Chain] → LLM Provider
 
 ### Packages
 
-All eight packages below are available on npm at version 0.6.0.
+The eight packages in this release use the same version. Pin the adapter and core together.
 
 | Package | Version | Description |
 |---|---|---|
-| `ai-shield-core` | `0.6.0` | Scanner chain, PII, injection detection, tool policy, cost tracking, audit |
-| `ai-shield-classifier-onnx` | `0.6.0` | Optional ONNX classifier adapter |
-| `ai-shield-openai` | `0.6.0` | Drop-in wrapper for OpenAI SDK |
-| `ai-shield-anthropic` | `0.6.0` | Drop-in wrapper for Anthropic SDK |
-| `ai-shield-gemini` | `0.6.0` | Drop-in wrapper for Google Gemini SDK (deprecated `@google/generative-ai`) |
-| `ai-shield-google-genai` | `0.6.0` | Drop-in wrapper for the new unified Google Gen AI SDK (`@google/genai`) |
-| `ai-shield-ai-sdk` | `0.6.0` | Middleware for the Vercel AI SDK (`wrapLanguageModel`) |
-| `ai-shield-middleware` | `0.6.0` | Express and Hono middleware |
+| `ai-shield-core` | `0.7.0` | Scanner chain, PII, injection detection, tool policy, cost tracking, audit |
+| `ai-shield-classifier-onnx` | `0.7.0` | Optional ONNX classifier adapter |
+| `ai-shield-openai` | `0.7.0` | Drop-in wrapper for OpenAI SDK |
+| `ai-shield-anthropic` | `0.7.0` | Drop-in wrapper for Anthropic SDK |
+| `ai-shield-gemini` | `0.7.0` | Drop-in wrapper for Google Gemini SDK (deprecated `@google/generative-ai`) |
+| `ai-shield-google-genai` | `0.7.0` | Drop-in wrapper for the new unified Google Gen AI SDK (`@google/genai`) |
+| `ai-shield-ai-sdk` | `0.7.0` | Middleware for the Vercel AI SDK (`wrapLanguageModel`) |
+| `ai-shield-middleware` | `0.7.0` | Express and Hono middleware |
 
 ---
 
@@ -325,7 +325,7 @@ console.log(stream.shieldResult);  // { input, output }
 
 ### Level 2f: Vercel AI SDK (middleware)
 
-Install `ai-shield-ai-sdk@0.6.0` with the `ai` 7 peer. Node.js 22 or newer is required.
+Install `ai-shield-ai-sdk@0.7.0` with the `ai` 7 peer. Node.js 22 or newer is required.
 
 Requires Node.js 22 or newer, matching the AI 7/provider 4 engine floor. The adapter declares @types/json-schema for its public provider declarations; consumers do not need a manual type-dependency repair. Works with AI SDK providers via `wrapLanguageModel` (`ai` >= 7, <8). The input
 scan runs in `transformParams` BEFORE the provider is called — a `block`
@@ -362,7 +362,7 @@ const model = shieldModel(openai("gpt-4o"), { outputScan: true });
 
 ### Level 2g: Google Gen AI Wrapper (new `@google/genai` SDK)
 
-Install `ai-shield-google-genai@0.6.0` with the `@google/genai` 2 peer.
+Install `ai-shield-google-genai@0.7.0` with the `@google/genai` 2 peer.
 
 For the new unified Google Gen AI SDK (`@google/genai` — Gemini Developer API
 and Vertex AI, supersedes the deprecated `@google/generative-ai` covered by
@@ -532,7 +532,7 @@ await shield.close();
 
 ## Indirect Injection (RAG / Tools / Memory)
 
-The 0.6.0 ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
+The ingestion API scans retrieved documents, tool descriptions and results, memory facts, web content, and output from other agents before they reach a model. Pin the version you have tested in the consuming service.
 
 **Treat the scanner as an early warning.** An `allow` decision cannot establish that a passage is safe. Keep retrieved text outside the trusted instruction channel and enforce permissions separately. In an [independent review of commit `af6a413`](https://github.com/studiomeyer-io/ai-shield/issues/61#issuecomment-7721101491), the reviewer reported 14 blocks, 2 warnings and 30 allows across 46 previously unseen paraphrases. Those results predate the current changes. The [local regression suite](CHANGELOG.md#ingestion-regression-results) checks specific examples and cannot estimate coverage on unseen text.
 
@@ -562,6 +562,7 @@ const review = result.violations.map(({ ruleId, severity, start, end }) => ({
 - `severity` is the highest finding severity or `null`. `score` adds the weight of each distinct matched rule once and caps the result at 1. `ruleIds` lists the IDs and `violations` includes a human-readable reason for each reported finding.
 - High findings can block at the chosen threshold. Medium findings can warn, and low and layout-only findings are advisory. `wouldBlock` records the decision before `flag` or `warn` converts a block to a warning. A high finding below the configured threshold still goes to review in the example above.
 - `quotedPolicy: "contextual"` is the default. An explicit editorial citation reduces a high finding to medium. A quote, code fence, or Markdown blockquote can carry a live instruction, so layout alone leaves severity intact. An operative instruction around the citation also keeps its severity. Set `quotedPolicy: "preserve"` to keep severity for every quote or `"downgrade"` to reduce high findings throughout recognized quote ranges. By default, neutralize mode also redacts medium findings.
+- Use `quotedPolicy: "reported"` only for standalone RAG citations. A single explicit report in English, German or Spanish can keep a literal finding as `low` with its rule ID and original offsets. The source must be one line of at most 512 UTF-16 units with no neighboring text. Unrecognized framing, a second quotation, a follow-up request and nonliteral forms retain the contextual policy. Custom rules, remote images and encoded findings are ineligible. A low finding can still contain an instruction. Keep the source untrusted and inspect `violations` for the full record.
 - Match ranges are half-open UTF-16 offsets into the original chunk and work with `chunk.slice(start, end)`. Encoded findings may cover the whole encoding token. Diagnostic output limits repeated spans per rule, while decisions, allowlisting, and redaction use all matches.
 - `disabledRuleIds` disables named rules. `allowlistedByRule` permits an exact original-text match for a named rule. Across chunks the comparison uses both original sides of the match. The optional scan space between chunks does not affect that comparison.
 - Optional `adjacentChunks` checks up to 200 UTF-16 code units of context on each side, including phrases that span both joins of a short chunk. Supply immediately adjacent, non-overlapping text from the same document. For PDF text, the scan also checks a view with soft line-end hyphenation rejoined.
@@ -1409,6 +1410,8 @@ npm run test:gemini-peers        # actual legacy Gemini clients and JSON/SSE
 npm run test:new-sdk-peers       # AI SDK and Google Gen AI on Node 22
 npm run test:new-sdk-peers -- google-genai # GenAI-only gate on Node 20
 ```
+
+Version 0.7.0 passed 1,614 tests in 63 files on Node.js 22 and 24. With the default policy the 358-case ingestion suite detected all 12 attack examples. Four of 164 benign examples warned and none blocked. Keep the underlying evidence untrusted, including low-severity examples. See the [migration notes](CHANGELOG.md) for the opt-in reporting policy.
 
 Version 0.6.0 passed 1,557 tests across 61 files. The [release notes](https://github.com/studiomeyer-io/ai-shield/releases/tag/v0.6.0) include migration guidance and a category breakdown for 358 ingestion fixtures.
 

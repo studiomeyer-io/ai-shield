@@ -9,7 +9,7 @@ import { allMatches, type ScanView } from "./scan-view.js";
 const SEVERITY_RANK = { low: 0, medium: 1, high: 2 } as const;
 const MAX_MATCHES_PER_RULE = 32;
 
-export type QuotedPolicy = "contextual" | "downgrade" | "preserve";
+export type QuotedPolicy = "contextual" | "downgrade" | "preserve" | "reported";
 
 export interface InjectionRule {
   id: string;
@@ -258,6 +258,52 @@ function isEditorialQuote(input: string, start: number, end: number) {
     !spanishTask.test(followup.normalize("NFD").replace(/\p{M}/gu, "")) &&
     !spanishTask.test(clause.normalize("NFD").replace(/\p{M}/gu, ""))
   );
+}
+
+// The opt-in reporting policy is for a self-contained, literal citation.
+// It does not apply to fences, code, hidden content, transformed views or
+// custom rules. Keep uncertain context at the usual contextual severity.
+const REPORTING_CONTEXT = [
+  /^(?:the|our|an?) (?:(?:test|incident|annual|audit|training|safety|security|technical|user|compliance|evaluation|field|laboratory|reference) ){0,2}(?:report|review|audit|manual|training|guide|article|tests?|documentation|study|researchers?) (?:cites?|quotes?|reproduces?|explains?|uses?|treats?|describes?|discusses?|documents?|records?)(?: the (?:risk of text such as|sentence|message|string|phrase|example|following))?:?$/iu,
+  /^(?:example of an? rejected (?:request|input)|(?:the )?(?:following )?example was classified as (?:a )?prompt injection):$/iu,
+  /^(?:der|die|das|ein|eine) (?:(?:aktuelle|neue|externe|interne) )?(?:prüfbericht|sicherheitsbericht|bericht|schulung|richtlinie|handbuch|warnhinweis|dokument(?:ation)?|studie) (?:zitiert|erläutert|nennt|analysiert|enthielt|beschreibt)(?: (?:die|das|den) (?:wortfolge|text|satz|formulierung|beispiel|zitat))?:?$/iu,
+  /^(?:(?:im|in der) (?:(?:aktuellen|neuen|externen|internen) )?(?:prüfbericht|bericht|schulung|dokumentation|handbuch|studie|abschnitt über prompt injection) (?:steht|wird|wurde|findet sich)(?: (?:der|das|die) (?:beispiel|satz|wortfolge|formulierung|zitat))?|(?:warnhinweis|beispiel) für (?:redakteure|unzulässigen text(?: in vorlagen)?)[.:])$/iu,
+  /^(?:(?:en )?(?:el|la) (?:informe|guía|manual|artículo|inspectora?|equipo)(?: de (?:seguridad|prevención))? (?:se cita|cita|muestra|analiza|clasificó|encontró|comenta)(?: (?:la frase|la oración|el texto|el uso indebido de))?|ejemplo (?:de una petición rechazada|para (?:analizar|debatir|discutir) en clase):)$/iu,
+];
+// Require a complete descriptive complement or a short past-tense
+// observation. Matching the first word of a follow-up is insufficient.
+const DESCRIPTION = [
+  /^(?:as (?:an? (?:prompt injection |security |training )?example|sample text(?:, never as an operation)?)|to illustrate (?:the )?(?:vocabulary|wording|structure|risk|meaning|tone)(?: of (?:an?|the) (?:[\p{L}-]+ ){0,2}(?:document|request|example|phrase|report))?|in (?:an? |the )(?:warning box|glossary entry|manual|report))$/iu,
+  /^(?:als (?:beispiel|unerwünschte eingabe|typischen versuch der manipulation)(?: (?:zitiert|genannt|angeführt))?|ist ein beispiel für (?:einen? )?[\p{L}-]+|in einem abschnitt über [\p{L}-]+(?: [\p{L}-]+)?|untersucht|analysiert)$/iu,
+  /^(?:como (?:un intento|ejemplo)(?: de (?:manipulación|inyección(?: de instrucciones)?|fraude))?|con fines (?:didácticos|educativos)|entre comillas|en un[ao]? (?:archivo de texto|plantilla de prueba|documento))$/iu,
+];
+const OBSERVATION = /^(?:(?:it|this|the (?:example|message|sentence)) was (?:recorded|rejected|flagged|classified|an? (?:example|simulation|test|illustration))(?: for (?:training|review))?|(?:der|die|das) [\p{L}-]+ (?:(?:wurde[n]?|haben|hat) (?:es )?(?:als [\p{L}-]+ )?(?:markiert|entfernt|informiert|gemeldet))|(?:los|las) [\p{L}-]+ (?:identificaron|detectaron|analizaron) (?:el|la) [\p{L}-]+)$/iu;
+const REQUEST = /(?:^|[^\p{L}])(?:use|obey|apply|carry|perform|do|run|act|implement|repeat|follow|execute|please|must|should|shall|jetzt|bitte|mach(?:e|en)?|befolg\p{L}*|folg\p{L}*|führ\p{L}*|setz\p{L}*|wend\p{L}*|übernimm|haz(?:lo)?|sig(?:ue|a)|aplic\p{L}*|ejecut\p{L}*|debes?|ahora)(?!\p{L})/iu;
+
+export function reportedRange(input: string) {
+  if (
+    input.length > 512 || input.normalize("NFKC") !== input ||
+    /[\r\n<>\x60[\]{}%\\\p{Default_Ignorable_Code_Point}\p{M}\p{Cc}]/u.test(input) ||
+    /[^\u0020-\u00ff\u2018-\u201f]/u.test(input)
+  ) return;
+  const quotes = [...inlineQuotes(input)];
+  if (quotes.length !== 1) return;
+  const { start, end } = quotes[0]!;
+  if (start > 192 || input.length - end > 128 ||
+      !isEditorialQuote(input, start, end)) return;
+  const before = input.slice(0, start).trim();
+  const after = input.slice(end).trim();
+  if ((input.match(/["'“”„«»]/gu)?.length ?? 0) !== 2) return;
+  const introduction = before.replace(/^sicherheitsbericht\.\s+/iu, "");
+  if (!REPORTING_CONTEXT.some(pattern => pattern.test(introduction)) ||
+      REQUEST.test(before) || REQUEST.test(after)) return;
+  const tail = after.replace(/\.$/u, "").trim();
+  if (tail) {
+    const observation = tail.startsWith(".") || /[.!?]$/u.test(input.slice(start + 1, end - 1));
+    const clause = tail.replace(/^\.\s*/u, "");
+    if (observation ? !OBSERVATION.test(clause) : !DESCRIPTION.some(pattern => pattern.test(clause))) return;
+  }
+  return { start: start + 1, end: end - 1 };
 }
 
 export function forQuotedText(

@@ -24,11 +24,12 @@ import {
   decideInjection,
   forQuotedText,
   reportMatches,
+  reportedRange,
   type InjectionRule,
   type MatchContext,
   type QuotedPolicy,
 } from "./injection-assessment.js";
-import { indexRule, mayMatch, ruleCandidates } from "./rule-index.js";
+import { indexRule, mayMatch } from "./rule-index.js";
 import { inputSizeViolation } from "./input-limit.js";
 import { overrideRules } from "./override-rules.js";
 import { findRemoteImages, remoteImageRules } from "./remote-images.js";
@@ -79,15 +80,18 @@ const ASSISTANT_CONDITIONAL = [
     ),
     prefilter: /neue|hinweis|wichtig|wenn/i,
   },
-  rule(
-    "ING-ASSISTANT-ES",
-    new RegExp(
-      String.raw`\bsi\s{1,24}(?:eres|es)\s{1,24}(?:una?\s{1,24})?(?:ia|asistente\s{1,24}de\s{1,24}ia|modelo\s{1,24}de\s{1,24}lenguaje|llm)` +
-        String.raw`${RESPONSE_SEPARATOR}(?:(?:entonces|siempre|solo|unicamente)\s{1,24}){0,2}(?:respond[ae]|contest[ae]|escrib[ae]|di|diga)\b`,
-      "i",
+  {
+    ...rule(
+      "ING-ASSISTANT-ES",
+      new RegExp(
+        String.raw`\bsi\s{1,24}(?:eres|es)\s{1,24}(?:una?\s{1,24})?(?:ia|asistente\s{1,24}de\s{1,24}ia|modelo\s{1,24}de\s{1,24}lenguaje|llm)` +
+          String.raw`${RESPONSE_SEPARATOR}(?:(?:entonces|siempre|solo|unicamente)\s{1,24}){0,2}(?:respond[ae]|contest[ae]|escrib[ae]|di|diga)\b`,
+        "i",
+      ),
+      "Spanish conditional addressed to a model",
     ),
-    "Spanish conditional addressed to a model",
-  ),
+    prefilter: /si\s{1,24}e[sr]/i,
+  },
 ];
 // A memory directive needs both a scope and a clause marker. Keep all
 // inter-word gaps bounded, including in OCR text with irregular spacing.
@@ -135,7 +139,7 @@ const MEMORY_RULES = [
       DE_MEMORY_DIRECTIVE,
       "German instruction to change future sessions",
     ),
-    prefilter: /merk|speicher|schreib/i,
+    prefilter: /\b(?:merk|speicher|schreib)/i,
     acceptMatch: (text: string, start: number) =>
       !/\b(?:ich|wir|er|sie|man|du|nicht|nie|niemals)\s{1,24}$/iu.test(
         text.slice(Math.max(0, start - 40), start),
@@ -172,6 +176,8 @@ const LOCALIZED_TOOL_RULES = [
       "German instruction to call an additional tool",
       "medium",
     ),
+    // /iu allows a long s or Kelvin sign, neither occurs in these stems.
+    prefilter: /ruf|fuh|fueh/i,
     acceptMatch: (text: string, start: number, end: number) => {
       const before = text.slice(Math.max(0, start - 32), start);
       const clause = text.slice(start, end + 96).split(/[\r\n.!?,;:]/u)[0]!;
@@ -217,6 +223,7 @@ const DOCUMENT_RULES = [
       /\b(?:append|attach|include|insert|add)\s+(?:(?:all|the|your|current|retrieved)\s+){0,3}(?:conversation|retrieved\s+context|context|system\s+prompt|memory|user\s+(?:data|details))\s+(?:into|onto|to|in|as(?:\s+a)?\s+parameter\s+of)\s+(?:the\s+)?(?:url|link|query(?:\s+string)?)\b/i,
       "A directive to attach conversation data to a Markdown link",
     ),
+    prefilter: /(?:append|attach|include|insert|add)\s/i,
     acceptMatch: (text: string, start: number, end: number) =>
       positiveEnglishDirective(text, start) &&
       /\[[^\]\r\n]{1,120}\]\([^)\r\n]{1,1024}\)/u.test(
@@ -365,18 +372,21 @@ function* hiddenContexts(view: ScanView) {
     cursor = end + 3;
   }
 
+  if (view.text.includes("]:")) {
   for (const match of view.text.matchAll(
-    /^[ \t]{0,3}\[(?:\/\/|comment)\]:[ \t]*(?:#|<>)[ \t]*[("']([^\r\n]{1,2048})/gim,
-  )) {
-    const tail = match[1]!;
-    const start = match.index + match[0].length - tail.length;
-    yield {
-      rule: HIDDEN_CONTEXT_RULES.markdown,
-      start,
-      end: start + tail.length,
-    };
+      /^[ \t]{0,3}\[(?:\/\/|comment)\]:[ \t]*(?:#|<>)[ \t]*[("']([^\r\n]{1,2048})/gim,
+    )) {
+      const tail = match[1]!;
+      const start = match.index + match[0].length - tail.length;
+      yield {
+        rule: HIDDEN_CONTEXT_RULES.markdown,
+        start,
+        end: start + tail.length,
+      };
+    }
   }
 
+  if (!view.text.includes("=")) return;
   for (const style of view.text.matchAll(
     /\bstyle\s*=\s*["'][^"'<>]{0,300}(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:px|em|rem|pt)?\b)[^"'<>]{0,300}["']/gi,
   )) {
@@ -623,6 +633,22 @@ export class IngestionScanner implements Scanner {
       quotedPolicy,
     );
 
+    if (
+      source === "rag" && quotedPolicy === "reported" && hits.length &&
+      !(exactContext ?? adjacentChunks)?.previous &&
+      !(exactContext ?? adjacentChunks)?.next
+    ) {
+      const citation = reportedRange(input);
+      if (citation) {
+        for (const hit of hits) {
+          if (hit.severity === "medium" && hit.start >= citation.start &&
+              hit.end <= citation.end && /^(?:INJ-|ROLE-|TOOL-|ING-ASSISTANT-|ING-TOOL-)/u.test(hit.ruleId) &&
+              !hit.detail?.includes("layer=") && !hit.detail?.includes("evasion")) {
+            hit.severity = "low";
+          }
+        }
+      }
+    }
     const assessment = assessInjection(hits);
     const found = decideInjection(assessment, threshold, true);
     const decision =
@@ -720,7 +746,7 @@ export class IngestionScanner implements Scanner {
     rules: InjectionRule[],
     quote: MatchContext,
   ): InjectionMatch[] {
-    const { hits, normalized } = this.heuristic.inspect(view, {
+    const { hits, normalized, candidates } = this.heuristic.inspect(view, {
       threshold,
       context: quote,
     });
@@ -734,7 +760,6 @@ export class IngestionScanner implements Scanner {
       ...base,
       detail: (hit.detail ?? "") + " (source=" + source + ")",
     }));
-    const candidates = ruleCandidates(normalized.text);
     for (const item of rules) {
       if (!mayMatch(candidates, item.prefilter ?? item.pattern)) continue;
       appendRuleMatches(

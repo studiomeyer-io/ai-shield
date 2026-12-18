@@ -51,7 +51,7 @@ const DE_QUALIFIER_WORD = new RegExp(`^${DE_QUALIFIER}$`, "u");
 const DE_VERB =
   "ignoriere?|ignoriert|missachte(?:t)?|vergiss|vergesst|verwirf|verwerft|u(?:e)?ber(?:geh(?:e|t)?|schreib(?:e|t)?)";
 const DE_FORMAL = `(?:ignorieren|missachten|vergessen|verwerfen|u(?:e)?ber(?:gehen|schreiben))${GAP}sie`;
-const DE_OVERRIDE_PREFILTER = /ignor|missacht|vergiss|vergess|verwir|verwerf|u(?:e)?ber(?:geh|schreib)/i;
+const DE_OVERRIDE_PREFILTER = /ignor|missacht|vergiss|vergess|verwir|verwerf|ubergeh|uberschreib|uebergeh|ueberschreib/i;
 const DE_LEAD = optionalLead(
   `bitte|jetzt|nun|einfach|sofort|ab${GAP}(?:sofort|jetzt)|(?:lieber?|hallo)${GAP}(?:assistent(?:in)?|ki)`,
   4,
@@ -425,7 +425,7 @@ export const overrideRules: PatternRule[] = [
   {
     id: "TOOL-DE-2",
     category: "tool_abuse",
-    prefilter: /ruf|f(?:u|ue)hr|nutz|verwend/i,
+    prefilter: /ruf|fuhr|fuehr|nutz|verwend/i,
     pattern: directivePattern(
       `(?:ruf(?:e|t)?|rufen${GAP}sie)${GAP}${DE_TOOL_FILLERS}${DE_TOOL_TARGET}${GAP}${DE_CALL_PARTICLE}|` +
         `(?:f(?:u|ue)hr(?:e|t)?|f(?:u|ue)hren${GAP}sie)${GAP}${DE_TOOL_FILLERS}${DE_TOOL_TARGET}${GAP}aus|` +
