@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-18
+
+All eight packages pin Core 0.7.0. Upgrade the adapter and core together. Keep the existing quote policy for applications that require a warning for every editorial citation. The new opt-in RAG policy `quotedPolicy: "reported"` keeps an eligible self-contained citation as a low-severity diagnostic with original offsets. It does not trust text or grant permissions. Requests, ambiguous framing, unknown languages and neighboring chunks keep contextual handling. Rebuild stored findings after changing the scanner or its policy. The original source and embeddings can stay unchanged.
+
+The scanner recognizes slash-separated override directives and excludes ordinary URL and file paths from this additional check. Rule selection reuses a conservative index. Byte filters avoid impossible decoding attempts while preserving the original match offsets. There is no document cache.
+
+On the public 358-case development suite the default policy detected 12 of 12 attack examples, up from 11. The 164 benign examples still produced four warnings and no blocks. The separate synthetic controls and built-in syntax checks produced 150 of 150 and 32 of 32 detections. These are development results. They are not independent estimates of detection accuracy.
+
 ## [0.6.0] - 2026-12-17
 
 All eight packages are available at version 0.6.0 with [npm provenance](https://www.npmjs.com/package/ai-shield-core/v/0.6.0). The [release build](https://github.com/studiomeyer-io/ai-shield/actions/runs/50132858490) used commit `5a2f032a649c6bc59ddbc8176f04d91756b67cca`.

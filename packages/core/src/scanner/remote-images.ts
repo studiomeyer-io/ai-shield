@@ -268,6 +268,9 @@ export function* findRemoteImages(
   input: string,
   sourceHostname?: string,
 ): Generator<Span & { rule: ImageRule }> {
+  // Every finding needs a nonempty URL query. Numeric character
+  // references can also introduce its delimiter, before URL parsing.
+  if (!input.includes("?") && !input.includes("&#")) return;
   yield* markdownImages(input, sourceHostname);
   yield* markdownLinks(input, sourceHostname);
   for (const match of input.matchAll(HTML_IMAGE)) {

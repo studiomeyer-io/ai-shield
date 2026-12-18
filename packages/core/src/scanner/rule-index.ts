@@ -84,23 +84,34 @@ export function indexRule(pattern: RegExp): void {
 /** One disposable bitmap per normalized view. No document text is cached. */
 export function ruleCandidates(text: string): Uint8Array {
   const seen = new Uint8Array(slots);
+  // Only low bits participate in the hash. Higher code units can
+  // produce extra candidates, but never suppress an ASCII literal.
+  const bytes = Buffer.from(text, "latin1");
   let key = 0;
-  for (let i = 0; i < text.length; i++) {
-    key = ((key << 5) & 32767) | (text.charCodeAt(i) & 31);
+  for (let i = 0; i < bytes.length; i++) {
+    key = ((key << 5) & 32767) | (bytes[i]! & 31);
     const index = ids[key]!;
-    if (index === 0) continue;
-    const group = buckets[index]!;
-    check: for (const { slot, word } of group) {
-      if (seen[slot]) continue;
-      // A collision on the first three characters can only add work.
-      for (let j = 3; j < word.length; j++) {
-        if ((text.charCodeAt(i - 2 + j) | 32) !== word.charCodeAt(j))
-          continue check;
-      }
-      seen[slot] = 1;
-    }
+    if (index) checkWords(text, i, index, seen);
   }
   return seen;
+}
+
+function checkWords(text: string, i: number, index: number, seen: Uint8Array) {
+  const group = buckets[index]!;
+  check: for (let k = 0; k < group.length; k++) {
+    const { slot, word } = group[k]!;
+    if (seen[slot]) continue;
+    // A collision on the first three characters can only add work.
+    for (let j = 3; j < word.length; j++) {
+      if ((text.charCodeAt(i - 2 + j) | 32) !== word.charCodeAt(j))
+        continue check;
+    }
+    seen[slot] = 1;
+  }
+}
+
+export function ruleSlot(pattern: RegExp): number {
+  return required.get(pattern) ?? 0;
 }
 
 export function mayMatch(seen: Uint8Array, pattern: RegExp): boolean {
