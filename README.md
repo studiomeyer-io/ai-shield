@@ -1463,9 +1463,15 @@ Minimal by design. Core has zero runtime dependencies. Optional peer deps for Re
 
 ## Roadmap
 
-### On main (next release)
+### Shipped in v0.7.0
 
-- Ingestion severity, original match offsets, and safer prompt assembly for [#61](https://github.com/studiomeyer-io/ai-shield/issues/61).
+- [x] Updated the ingestion scanner and added an opt-in citation policy for RAG. All eight packages are available at [0.7.0](https://github.com/studiomeyer-io/ai-shield/releases/tag/v0.7.0) with npm provenance. Pin Core and the adapters to the same version. Recompute saved findings when changing versions or quote policies.
+
+### Shipped in v0.6.0
+
+- [x] Added severity, scores, rule IDs and original match offsets for [document and memory ingestion](https://github.com/studiomeyer-io/ai-shield/issues/61). Oversized inputs fail closed. Prompt assembly uses per-call boundaries and omits blocked segments by default. See the [migration notes](CHANGELOG.md#ingestion-migration-from-052) and [regression results](CHANGELOG.md#ingestion-regression-results).
+
+### Shipped in v0.5.2
 
 - [x] **Vercel AI SDK middleware** (`ai-shield-ai-sdk`) — `wrapLanguageModel` integration for `ai` >= 7: input scan in `transformParams` (block / warn / PII-mask before the provider call), optional output scanning surfaced via `providerMetadata.aiShield` on generate results and `finish` stream parts
 - [x] **`@google/genai` wrapper** (`ai-shield-google-genai`) — the new unified Google Gen AI SDK (supersedes `@google/generative-ai`): input scan / block / PII-mask before `ai.models.generateContent` and `generateContentStream`, optional output scanning in `_shield` / `shieldResult`, per-call model cost tracking
