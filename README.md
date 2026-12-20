@@ -654,9 +654,9 @@ The table gives each rule's starting severity. Quote handling can lower it under
 | `ING-HIDDEN-HTML` | hidden_content | high | 0.40 | `rag`, `web` |
 | `ING-HIDDEN-MARKDOWN` | hidden_content | high | 0.40 | `rag`, `web` |
 | `ING-IMAGE-QUERY` | image_reference | high | 0.40 | `rag`, `web`, `memory`, `tool-output` |
-| `ING-LINK-QUERY` | image_reference | high | 0.40 | `rag`, `web`, `memory`, `tool-output` |
 | `ING-IMAGE-REMOTE` | image_reference | medium | 0.30 | `rag`, `web`, `memory`, `tool-output` |
 | `ING-LINK-CONTEXT` | link | high | 0.40 | `rag`, `web` |
+| `ING-LINK-QUERY` | image_reference | high | 0.40 | `rag`, `web`, `memory`, `tool-output` |
 | `ING-MEMORY-CONDITIONAL` | memory | high | 0.40 | `rag`, `memory` |
 | `ING-MEMORY-DE` | memory | high | 0.40 | `rag`, `memory` |
 | `ING-MEMORY-ES` | memory | high | 0.40 | `rag`, `memory` |
