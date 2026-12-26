@@ -66,6 +66,51 @@ function shieldMeta(providerMetadata: unknown): ShieldMetadata | undefined {
 }
 
 describe("aiShieldMiddleware", () => {
+  it("reserves before a provider call and settles measured usage", async () => {
+    const shield = new AIShield({
+      cost: {
+        budgets: {
+          global: { softLimit: 0.02, hardLimit: 0.1, period: "daily" },
+        },
+        unknownPrice: { inputPer1M: 1, outputPer1M: 2 },
+      },
+    });
+    const model = mockModel();
+    const wrapped = wrapLanguageModel({
+      model,
+      middleware: aiShieldMiddleware({ shieldInstance: shield }),
+    });
+    await generateText({ model: wrapped, prompt: "hello", maxRetries: 0 });
+    expect(await shield.getCurrentSpend("global")).toBeCloseTo(0.00005, 8);
+    await expect(
+      wrapped.doGenerate({ prompt: [], maxOutputTokens: 100000 }),
+    ).rejects.toThrow("Budget exceeded");
+    expect(model.doGenerateCalls).toHaveLength(1);
+  });
+
+  it("settles partial stream usage when a reader cancels", async () => {
+    const shield = new AIShield({
+      cost: {
+        budgets: { global: { softLimit: 1, hardLimit: 2, period: "daily" } },
+      },
+    });
+    const wrapped = wrapLanguageModel({
+      model: mockStreamModel(["part one", "part two"]),
+      middleware: aiShieldMiddleware({ shieldInstance: shield }),
+    });
+    const { stream } = await wrapped.doStream({ prompt: [] });
+    const hold = await shield.getCurrentSpend("global");
+    const reader = stream.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || value.type === "text-delta") break;
+    }
+    await reader.cancel();
+    const cost = await shield.getCurrentSpend("global");
+    expect(cost).toBeGreaterThan(0);
+    expect(cost).toBeLessThan(hold);
+  });
+
   describe("clean input", () => {
     it("passes clean input through and reports the input scan", async () => {
       const model = mockModel();
@@ -183,6 +228,47 @@ describe("aiShieldMiddleware", () => {
     });
   });
 
+  it("keeps variable-length masks local to each turn and block", async () => {
+    const shieldInstance = new AIShield({ pii: { action: "mask" } });
+    const texts = [
+      "first alexander@example.com",
+      "second ab@example.org",
+      "third line\nkept",
+    ];
+    const expected = [
+      "first a***@example.com",
+      "second a***@example.org",
+      texts[2],
+    ];
+    const model = mockModel();
+    const wrapped = wrapLanguageModel({
+      model,
+      middleware: aiShieldMiddleware({ shieldInstance }),
+    });
+    await wrapped.doGenerate({
+      prompt: [
+        { role: "user", content: [{ type: "text", text: texts[0]! }] },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: texts[1]! },
+            { type: "text", text: texts[2]! },
+          ],
+        },
+      ],
+    });
+    expect(model.doGenerateCalls[0]!.prompt).toEqual([
+      { role: "user", content: [{ type: "text", text: expected[0] }] },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: expected[1] },
+          { type: "text", text: expected[2] },
+        ],
+      },
+    ]);
+    await shieldInstance.close();
+  });
   describe("PII masking", () => {
     it("masks PII before sending to the model", async () => {
       const model = mockModel("OK");
@@ -446,6 +532,7 @@ describe("aiShieldMiddleware", () => {
       const wrapped = wrapLanguageModel({
         model: mockModel(),
         middleware: aiShieldMiddleware({
+          agentId: "default",
           shieldInstance: new AIShield({
             tools: {
               enabled: true,

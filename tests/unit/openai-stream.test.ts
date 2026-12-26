@@ -219,6 +219,30 @@ describe("ShieldedOpenAI streaming", () => {
     expect(stream.outputResult).toBeUndefined();
   });
 
+  it("settles partial output once when the consumer stops early", async () => {
+    const shieldInstance = new AIShield({
+      cost: {
+        budgets: { global: { softLimit: 1, hardLimit: 2, period: "daily" } },
+      },
+    });
+    const spy = vi.spyOn(shieldInstance, "recordCost");
+    const wrapped = new ShieldedOpenAI(
+      makeClient([makeChunk("hello"), makeChunk("world")]),
+      { shieldInstance },
+    );
+    const stream = await wrapped.createChatCompletionStream({
+      model: "gpt-4o",
+      messages: [{ role: "user", content: "hello" }],
+    });
+    for await (const part of stream) {
+      expect(part).toBeDefined();
+      break;
+    }
+    expect(spy).toHaveBeenCalledOnce();
+    expect(await shieldInstance.getCurrentSpend("global")).toBeGreaterThan(0);
+    await wrapped.close();
+  });
+
   it("records cost when usage chunk present", async () => {
     const chunks = [makeChunk("Hello"), makeUsageChunk(10, 5)];
     const client = makeClient(chunks);
@@ -244,7 +268,13 @@ describe("ShieldedOpenAI streaming", () => {
       /* consume */
     }
 
-    expect(recordCostSpy).toHaveBeenCalledWith("agent-1", "gpt-4o", 10, 5);
+    expect(recordCostSpy).toHaveBeenCalledWith(
+      "agent-1",
+      "gpt-4o",
+      10,
+      5,
+      expect.objectContaining({ allowed: true }),
+    );
   });
 
   it("done is false before iteration, true after", async () => {

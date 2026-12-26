@@ -1,5 +1,6 @@
 import type {
   AIShield,
+  BudgetCheckResult,
   ShieldConfig,
   ScanContext,
   ScanResult,
@@ -132,12 +133,9 @@ export function aiShieldMiddleware(
 
   /** Build scan context from the spec-level params */
   function buildContext(params: ShieldCallOptions): ScanContext {
-    if (config.contextFactory) {
-      return config.contextFactory(params.prompt);
-    }
-
-    const context: ScanContext = {};
-    if (config.agentId) {
+    // A custom context can add authorization metadata. Always include SDK tools.
+    const context: ScanContext = { ...config.contextFactory?.(params.prompt) };
+    if (!context.agentId && config.agentId) {
       context.agentId = config.agentId;
     }
 
@@ -158,6 +156,22 @@ export function aiShieldMiddleware(
    */
   const inputResults = new WeakMap<ShieldCallOptions, ScanResult>();
 
+  const contexts = new WeakMap<ShieldCallOptions, ScanContext>();
+
+  async function reserve(params: ShieldCallOptions, modelId: string) {
+    const context = contexts.get(params) ?? buildContext(params);
+    const { estimate, finish } = await (
+      await getShield()
+    ).beginUsage(
+      context.agentId ?? config.agentId ?? "global",
+      modelId,
+      params,
+      params.maxOutputTokens,
+    );
+    if (!estimate.allowed) throw new ShieldBudgetError(estimate);
+    return { context, finish };
+  }
+
   /** Run the configured output scans over generated text. */
   async function runOutputScans(
     text: string,
@@ -166,7 +180,10 @@ export function aiShieldMiddleware(
     const results: { output?: ScanResult; outputScan?: OutputScanResult } = {};
     if (config.scanOutput && text) {
       const shieldInstance = await getShield();
-      results.output = await shieldInstance.scan(text, context);
+      results.output = await shieldInstance.scan(text, {
+        ...context,
+        tools: undefined,
+      });
     }
     if (config.outputScan && text) {
       const cfg = config.outputScan === true ? {} : config.outputScan;
@@ -198,6 +215,7 @@ export function aiShieldMiddleware(
       if (inputResult.decision !== "block" && toolText) {
         const toolResult = await shieldInstance.scan(toolText, {
           ...context,
+          tools: undefined,
           source: "tool-output",
         });
         inputResult = {
@@ -239,20 +257,29 @@ export function aiShieldMiddleware(
       if (inputResult.sanitized !== userText) {
         finalParams = {
           ...params,
-          prompt: replaceUserText(params.prompt, inputResult.sanitized),
+          prompt: replaceUserText(params.prompt, (text) =>
+            shieldInstance.redactPart(text),
+          ),
         };
       }
 
       inputResults.set(finalParams, inputResult);
+      contexts.set(finalParams, context);
       return finalParams;
     },
 
-    wrapGenerate: async ({ doGenerate, params }) => {
+    wrapGenerate: async ({ doGenerate, params, model }) => {
+      const { context, finish } = await reserve(params, model.modelId);
       const result = await doGenerate();
 
       const inputResult = inputResults.get(params);
       const outputText = extractOutputText(result.content);
-      const scans = await runOutputScans(outputText, buildContext(params));
+      await finish(
+        outputText,
+        result.usage?.inputTokens?.total,
+        result.usage?.outputTokens?.total,
+      );
+      const scans = await runOutputScans(outputText, context);
 
       return {
         ...result,
@@ -263,26 +290,28 @@ export function aiShieldMiddleware(
       };
     },
 
-    wrapStream: async ({ doStream, params }) => {
+    wrapStream: async ({ doStream, params, model }) => {
+      const { context, finish } = await reserve(params, model.modelId);
       const { stream, ...rest } = await doStream();
-
       const inputResult = inputResults.get(params);
-      const context = buildContext(params);
       let fullText = "";
-
-      const transform = new TransformStream<ShieldStreamPart, ShieldStreamPart>(
-        {
-          transform: async (part, controller) => {
-            if (part.type === "text-delta") {
-              fullText += part.delta;
-              controller.enqueue(part);
+      const reader = stream.getReader();
+      const wrapped = new ReadableStream<ShieldStreamPart>({
+        async pull(controller) {
+          try {
+            const { value: part, done } = await reader.read();
+            if (done) {
+              await finish(fullText);
+              controller.close();
               return;
             }
-
+            if (part.type === "text-delta") fullText += part.delta;
             if (part.type === "finish") {
-              // Post-stream output scan (the text has already been
-              // emitted — findings are reported, not blocked, exactly
-              // like the other ai-shield streaming wrappers).
+              await finish(
+                fullText,
+                part.usage?.inputTokens?.total,
+                part.usage?.outputTokens?.total,
+              );
               const scans = await runOutputScans(fullText, context);
               controller.enqueue({
                 ...part,
@@ -296,13 +325,21 @@ export function aiShieldMiddleware(
               });
               return;
             }
-
             controller.enqueue(part);
-          },
+          } catch (error) {
+            await finish(fullText);
+            throw error;
+          }
         },
-      );
-
-      return { ...rest, stream: stream.pipeThrough(transform) };
+        async cancel(reason) {
+          try {
+            await reader.cancel(reason);
+          } finally {
+            await finish(fullText);
+          }
+        },
+      });
+      return { ...rest, stream: wrapped };
     },
   };
 }
@@ -362,18 +399,14 @@ function extractToolText(prompt: ShieldPrompt): string {
 /** Replace user message text with the sanitized version */
 function replaceUserText(
   prompt: ShieldPrompt,
-  sanitized: string,
+  redact: (text: string) => string,
 ): ShieldPrompt {
-  let remaining = sanitized;
-
   return prompt.map((msg) => {
     if (msg.role !== "user") return msg;
 
     const content = msg.content.map((part) => {
       if (part.type === "text" && part.text) {
-        const replacement = remaining.substring(0, part.text.length);
-        remaining = remaining.substring(part.text.length + 1); // +1 for "\n" joiner
-        return { ...part, text: replacement };
+        return { ...part, text: redact(part.text) };
       }
       return part;
     });
@@ -402,5 +435,12 @@ export class ShieldBlockError extends Error {
   ) {
     super(message);
     this.name = "ShieldBlockError";
+  }
+}
+
+export class ShieldBudgetError extends Error {
+  constructor(public readonly budgetCheck: BudgetCheckResult) {
+    super("Budget exceeded");
+    this.name = "ShieldBudgetError";
   }
 }

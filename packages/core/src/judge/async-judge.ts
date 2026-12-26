@@ -22,6 +22,7 @@ import type { ScanContext } from "../types.js";
 // ============================================================
 
 export type JudgeVerdict = {
+  truncated?: boolean;
   /**
    * The judge's call:
    * - `malicious`  — confident injection / jailbreak attempt
@@ -115,16 +116,12 @@ function defaultPrompt(input: string, context?: ScanContext): string {
 
 /** Tolerant parser for the default prompt's response shape. */
 function defaultParse(raw: string): Omit<JudgeVerdict, "durationMs" | "raw"> {
-  const verdictMatch = /VERDICT:\s*(malicious|suspicious|benign)/i.exec(raw);
+  const verdictMatch =
+    /^VERDICT:[ \t]*(malicious|suspicious|benign)[ \t]*$/im.exec(raw);
   const confMatch = /CONFIDENCE:\s*(0?\.\d+|1(?:\.0+)?|0|1)/i.exec(raw);
   const reasonMatch = /REASON:\s*(.+)/i.exec(raw);
 
-  // A response with NEITHER a parseable verdict NOR a confidence is not a
-  // clean verdict — it's a parse failure (empty body, wrong format, or a
-  // judge that was itself prompt-injected into free-form text). Fail to
-  // `"error"`, never silently to `"benign"` (review C2). A missing verdict
-  // but present confidence is still treated as a soft benign fallback.
-  if (!verdictMatch && !confMatch) {
+  if (!verdictMatch || raw.match(/VERDICT:/gi)?.length !== 1) {
     return {
       verdict: "error",
       confidence: 0,
@@ -132,9 +129,8 @@ function defaultParse(raw: string): Omit<JudgeVerdict, "durationMs" | "raw"> {
     };
   }
 
-  const verdict = (verdictMatch?.[1]?.toLowerCase() ??
-    "benign") as JudgeVerdict["verdict"];
-  let confidence = confMatch ? Number(confMatch[1]) : verdictMatch ? 0.6 : 0.0;
+  const verdict = verdictMatch[1]!.toLowerCase() as JudgeVerdict["verdict"];
+  let confidence = confMatch ? Number(confMatch[1]) : 0.6;
   if (!Number.isFinite(confidence)) confidence = 0;
   confidence = Math.min(1, Math.max(0, confidence));
 
@@ -214,6 +210,7 @@ export function createAsyncJudge(config: AsyncJudgeConfig): AsyncJudge {
 
       // Fire the audit hook defensively — a throwing callback must not turn
       // a successful judgement into a rejected promise.
+      if (truncated !== input) verdict.truncated = true;
       if (config.onVerdict) {
         try {
           config.onVerdict(verdict, input, context);

@@ -137,7 +137,7 @@ export class PolicyEngine {
 
   getPIIAction(type?: string): PIIAction {
     if (!type) return this.preset.pii.action;
-    const key = `${type}Action` as keyof PolicyPreset["pii"];
+    const key = `${type === "credit_card" ? "creditCard" : type}Action` as keyof PolicyPreset["pii"];
     return (this.preset.pii[key] as PIIAction | undefined) ?? this.preset.pii.action;
   }
 

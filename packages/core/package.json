@@ -1,6 +1,6 @@
 {
   "name": "ai-shield-core",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "description": "LLM Security SDK — Prompt Injection Detection, PII Protection, Cost Control, Audit",
   "main": "dist/index.js",

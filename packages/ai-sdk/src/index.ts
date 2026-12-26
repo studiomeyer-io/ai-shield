@@ -6,6 +6,7 @@
 export {
   aiShieldMiddleware,
   ShieldBlockError,
+  ShieldBudgetError,
   type AiSdkMiddlewareConfig,
   type ShieldCallOptions,
   type ShieldPrompt,

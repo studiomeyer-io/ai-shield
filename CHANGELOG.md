@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-26
+
+Upgrade all eight packages together. Review these changes before rollout.
+
+- Supply the agent and trusted call context when using tool policies. Check the actual invocation at dispatch. Regenerate tool-name pins.
+- Budget checks reserve estimated spend. Pass the original allowed result as the fifth argument to `recordCost`. The SDK adapters do this automatically. For shared budgets, pass an initialized Redis client as `cost.store`. A URL alone is insufficient.
+- The middleware rejects requests without scannable text by default. Configure a custom extractor for application-specific bodies.
+- Review preset PII actions and resource hosts. Check output decisions before rendering. Output above `maxBytes` blocks.
+- Configure a stable `audit.hmacKey` for correlation across instances. Existing hashes change. Cache hits are recorded.
+- Review the updated judge, classifier and orchestration behavior. Incomplete assessments are marked and the classifier defaults to a warning on failure.
+
 ## [0.7.0] - 2026-12-18
 
 All eight packages pin Core 0.7.0. Upgrade the adapter and core together. Keep the existing quote policy for applications that require a warning for every editorial citation. The new opt-in RAG policy `quotedPolicy: "reported"` keeps an eligible self-contained citation as a low-severity diagnostic with original offsets. It does not trust text or grant permissions. Requests, ambiguous framing, unknown languages and neighboring chunks keep contextual handling. Rebuild stored findings after changing the scanner or its policy. The original source and embeddings can stay unchanged.

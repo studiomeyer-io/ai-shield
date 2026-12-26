@@ -14,7 +14,10 @@ describe("review C1 — secret detection scans the full output, not a 256 KB cap
   it("detects + redacts a secret padded past the byte cap", async () => {
     const pad = "benign text. ".repeat(25_000); // ~325 KB, past the 256 KB cap
     const key = "sk-ant-abcdefghijklmnopqrstuvwxyz0123456789";
-    const r = await scanOutput(pad + key, { pii: false });
+    const blocked = await scanOutput(pad + key, { pii: false });
+    expect(blocked.decision).toBe("block");
+    expect(blocked.sanitized).toBe("");
+    const r = await scanOutput(pad + key, { pii: false, maxBytes: 400_000 });
     expect(r.safe).toBe(false);
     expect(r.violations.some((v) => v.type === "secret_leak")).toBe(true);
     expect(r.sanitized).toContain("[REDACTED_SECRET]");

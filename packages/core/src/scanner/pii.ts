@@ -61,7 +61,7 @@ const PII_PATTERNS: PIIPattern[] = [
   // Email
   {
     type: "email",
-    pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    pattern: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
     baseConfidence: 0.95,
   },
 
@@ -91,7 +91,7 @@ const PII_PATTERNS: PIIPattern[] = [
   // URLs with embedded credentials
   {
     type: "url_with_credentials",
-    pattern: /https?:\/\/[^:\s]+:[^@\s]+@[^\s]+/g,
+    pattern: /https?:\/\/[^:/?#@\s]+:[^@/?#\s]+@\S+/gi,
     baseConfidence: 0.95,
   },
 ];
@@ -201,6 +201,13 @@ export class PIIScanner implements Scanner {
     this.allowedTypes = new Set(config.allowedTypes ?? []);
   }
 
+  /** Apply the same redaction to one SDK part, preserving message boundaries. */
+  redact(text: string): string {
+    return this.applyMasking(text, this.detect(text).filter(
+      (e) => !this.allowedTypes.has(e.type) && (this.typeOverrides[e.type] ?? this.action) !== "allow",
+    ));
+  }
+
   async scan(input: string, _context: ScanContext): Promise<ScannerResult> {
     const start = performance.now();
     const entities = this.detect(input);
@@ -208,7 +215,7 @@ export class PIIScanner implements Scanner {
 
     // Filter out allowed types
     const activeEntities = entities.filter(
-      (e) => !this.allowedTypes.has(e.type),
+      (e) => !this.allowedTypes.has(e.type) && (this.typeOverrides[e.type] ?? this.action) !== "allow",
     );
 
     if (activeEntities.length === 0) {
@@ -236,12 +243,7 @@ export class PIIScanner implements Scanner {
       });
     }
 
-    // Apply masking if needed
-    let sanitized = input;
-    const effectiveAction = shouldBlock ? "block" : this.action;
-    if (effectiveAction === "mask" || effectiveAction === "tokenize") {
-      sanitized = this.applyMasking(input, activeEntities);
-    }
+    const sanitized = this.applyMasking(input, activeEntities);
 
     const decision = shouldBlock ? "block" : "warn";
 
@@ -296,9 +298,7 @@ export class PIIScanner implements Scanner {
     const kept: PIIEntity[] = [];
     for (const entity of sorted) {
       // Check if this entity overlaps with any already-kept entity
-      const overlaps = kept.some(
-        (k) => entity.start < k.end && entity.end > k.start,
-      );
+      const overlaps = entity.start < (kept.at(-1)?.end ?? 0);
       if (!overlaps) {
         kept.push(entity);
       }
@@ -310,18 +310,14 @@ export class PIIScanner implements Scanner {
 
   /** Mask detected PII in text */
   private applyMasking(text: string, entities: PIIEntity[]): string {
-    // Sort by position descending to preserve offsets
-    const sorted = [...entities].sort((a, b) => b.start - a.start);
-    let masked = text;
-
-    for (const entity of sorted) {
-      const replacement = maskValue(entity.type, entity.value);
-      masked =
-        masked.substring(0, entity.start) +
-        replacement +
-        masked.substring(entity.end);
+    // Copy disjoint spans in order so replacements never shift later offsets.
+    const chunks: string[] = [];
+    let pos = 0;
+    for (const entity of entities) {
+      chunks.push(text.slice(pos, entity.start), maskValue(entity.type, entity.value));
+      pos = entity.end;
     }
-
-    return masked;
+    chunks.push(text.slice(pos));
+    return chunks.join("");
   }
 }

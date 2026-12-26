@@ -67,7 +67,7 @@ AI Shield runs in-process. Latency depends on input size, enabled scanners and t
 ## Limitations
 
 - **Three detection layers, all optional past the first.** The heuristic chain is pattern-based (built-in regex with score accumulation). Matching is deterministic, but creative or novel phrasings may bypass it. For semantic coverage, compose the optional ONNX DeBERTa classifier (`ai-shield-classifier-onnx`) and/or the async LLM-judge (`createAsyncJudge`) on top.
-- **Token estimation is approximate.** The SDK wrappers estimate input tokens as `length * 0.75` for pre-flight budget checks. Actual token counts from the LLM response are used for cost recording.
+- **Token estimation is approximate.** SDK wrappers estimate input from serialized UTF-8 bytes and reserve the declared output limit where available, otherwise 500 tokens. Provider usage replaces the estimate when reported. Set provider-side caps as well.
 - **Output scanning targets injection + leakage, not quality.** `scanOutput()` (v0.3) covers OWASP LLM05 (SQL/shell/XSS/template payloads), secret leaks, system-prompt leaks and output-side PII. Output *quality* — toxicity, hallucination, bias — still requires additional tooling.
 - **Custom patterns are limited to the `instruction_override` category.** Custom regex patterns added via `injection.customPatterns` are all assigned to the `instruction_override` category with a fixed weight of 0.25.
 - **PostgreSQL audit store is best-effort.** The `store: "postgresql"` option persists hashes + metadata (never raw content) via batched parameterized inserts through the optional `pg` peer dependency. Write failures are logged to stderr and dropped, never thrown into the request path — durable spooling of failed batches is not implemented.
@@ -143,14 +143,14 @@ The eight packages in this release use the same version. Pin the adapter and cor
 
 | Package | Version | Description |
 |---|---|---|
-| `ai-shield-core` | `0.7.0` | Scanner chain, PII, injection detection, tool policy, cost tracking, audit |
-| `ai-shield-classifier-onnx` | `0.7.0` | Optional ONNX classifier adapter |
-| `ai-shield-openai` | `0.7.0` | Drop-in wrapper for OpenAI SDK |
-| `ai-shield-anthropic` | `0.7.0` | Drop-in wrapper for Anthropic SDK |
-| `ai-shield-gemini` | `0.7.0` | Drop-in wrapper for Google Gemini SDK (deprecated `@google/generative-ai`) |
-| `ai-shield-google-genai` | `0.7.0` | Drop-in wrapper for the new unified Google Gen AI SDK (`@google/genai`) |
-| `ai-shield-ai-sdk` | `0.7.0` | Middleware for the Vercel AI SDK (`wrapLanguageModel`) |
-| `ai-shield-middleware` | `0.7.0` | Express and Hono middleware |
+| `ai-shield-core` | `0.8.0` | Scanner chain, PII, injection detection, tool policy, cost tracking, audit |
+| `ai-shield-classifier-onnx` | `0.8.0` | Optional ONNX classifier adapter |
+| `ai-shield-openai` | `0.8.0` | Drop-in wrapper for OpenAI SDK |
+| `ai-shield-anthropic` | `0.8.0` | Drop-in wrapper for Anthropic SDK |
+| `ai-shield-gemini` | `0.8.0` | Drop-in wrapper for Google Gemini SDK (deprecated `@google/generative-ai`) |
+| `ai-shield-google-genai` | `0.8.0` | Drop-in wrapper for the new unified Google Gen AI SDK (`@google/genai`) |
+| `ai-shield-ai-sdk` | `0.8.0` | Middleware for the Vercel AI SDK (`wrapLanguageModel`) |
+| `ai-shield-middleware` | `0.8.0` | Express and Hono middleware |
 
 ---
 
@@ -325,7 +325,7 @@ console.log(stream.shieldResult);  // { input, output }
 
 ### Level 2f: Vercel AI SDK (middleware)
 
-Install `ai-shield-ai-sdk@0.7.0` with the `ai` 7 peer. Node.js 22 or newer is required.
+Install `ai-shield-ai-sdk@0.8.0` with the `ai` 7 peer. Node.js 22 or newer is required.
 
 Requires Node.js 22 or newer, matching the AI 7/provider 4 engine floor. The adapter declares @types/json-schema for its public provider declarations; consumers do not need a manual type-dependency repair. Works with AI SDK providers via `wrapLanguageModel` (`ai` >= 7, <8). The input
 scan runs in `transformParams` BEFORE the provider is called — a `block`
@@ -362,7 +362,7 @@ const model = shieldModel(openai("gpt-4o"), { outputScan: true });
 
 ### Level 2g: Google Gen AI Wrapper (new `@google/genai` SDK)
 
-Install `ai-shield-google-genai@0.7.0` with the `@google/genai` 2 peer.
+Install `ai-shield-google-genai@0.8.0` with the `@google/genai` 2 peer.
 
 For the new unified Google Gen AI SDK (`@google/genai` — Gemini Developer API
 and Vertex AI, supersedes the deprecated `@google/generative-ai` covered by
@@ -408,7 +408,9 @@ console.log(stream.shieldResult);  // { input, output?, outputScan? }
 
 ### Level 3: Express Middleware
 
-In 0.6.0, Express and Hono reuse a scanner per middleware configuration object. Use distinct configuration objects for separate policies. Pass the same `shieldInstance` to share a scanner and its state explicitly across routes.
+By default Express and Hono scan recognized bodies across roles and text blocks. An unreadable or unrecognized body returns HTTP 400. Supply `getInput` for custom formats. Only choose `onUnscannable: "pass"` for routes that handle validation separately. Set `scanQuery: true` to scan GET parameters. `skipPaths` matches the path itself and its descendants. Use the sanitized result in downstream handling. The original request object is unchanged.
+
+Express and Hono reuse a scanner per middleware configuration object. Use distinct configuration objects for separate policies. Pass the same `shieldInstance` to share a scanner and its state explicitly across routes.
 
 ```ts
 import express from "express";
@@ -519,10 +521,10 @@ const result = await shield.scan(userInput, {
 
 // Check budget before LLM call
 const budget = await shield.checkBudget("chatbot", "gpt-4o", 1000, 500);
-if (!budget.allowed) { /* handle over-budget */ }
+if (!budget.allowed) throw new Error("Budget exceeded");
 
 // Record cost after response
-await shield.recordCost("chatbot", "gpt-4o", response.usage.prompt_tokens, response.usage.completion_tokens);
+await shield.recordCost("chatbot", "gpt-4o", response.usage.prompt_tokens, response.usage.completion_tokens, budget);
 
 // Cleanup
 await shield.close();
@@ -787,7 +789,7 @@ Plus `buildSentinelEntry()` for honeypot decoys and `bulkVerify()` for periodic 
 
 ## Circuit Breakers (Runtime Tool Guard)
 
-The existing `ToolPolicyScanner` is a *static* gate — allow/deny lists run once per call. The circuit breaker adds runtime defense:
+`ToolPolicyScanner` enforces permissions and per-agent quotas. A circuit breaker adds failure handling and write limits. An unscoped configuration applies to every call alongside scoped limits. `trip(tool)` opens the tool across scopes. The optional `counterStore` adds shared fixed windows to local sliding windows. Set `isDestructive` explicitly for tools that write data.
 
 - **Rate limit** per `(tool, scope)` within a rolling window.
 - **Blast-radius cap** — max destructive calls per window.
@@ -861,6 +863,8 @@ See [`packages/classifier-onnx/README.md`](packages/classifier-onnx/README.md) f
 ---
 
 ## Output Scanning (v0.3)
+
+The default `maxBytes` is 262144 UTF-8 bytes. Larger responses block with an empty sanitized value. Set `allowedResourceHosts` to a list of exact hostnames for permitted remote resources. Review the decision before rendering. A block can produce empty or normalized text. Apply escaping appropriate to the target context.
 
 Input scanners answer "is this prompt safe to send?". `scanOutput()` answers the other half — "is this model output safe to act on, show, or forward?". It covers OWASP **LLM05 Improper Output Handling** and the output side of **LLM02 / LLM07**. Five checks: secret leak (keys / JWT / PEM / DSNs), output injection (SQL / shell / XSS / template), system-prompt leak (exact canary match + heuristic), jailbreak indicators, and output-side PII.
 
@@ -1067,6 +1071,8 @@ When patterns match overlapping text (e.g., phone regex matches digits inside an
 | `tokenize` | Replace with reversible token (planned) |
 | `allow` | Let it through |
 
+The preset supplies the default actions for each type. An explicit `pii.action` replaces these preset defaults. Entries in `pii.types` have the final say for each type. The SDK adapters preserve message and part boundaries when masking.
+
 ### Per-Type Overrides
 
 ```ts
@@ -1088,6 +1094,12 @@ const shield = new AIShield({
 ## Tool Policy
 
 MCP tool permission enforcement with wildcard matching and manifest integrity checking.
+
+When `tools.policies` is configured, supply an explicit `agentId` with its own policy. Matching ignores case and treats only `*` as a wildcard. Deny rules also check normalized names. Recreate stored pins when upgrading from 0.7.
+
+Run `scan` on actual tool calls before dispatch. Each allowed batch counts every entry in `context.tools`, including declarations passed by SDK adapters. Tool scans always run, even with caching enabled. Set `maxCallsPerMinute` and `maxCallsPerSession` on an agent policy. The latter requires a stable `sessionId`. Counters live in the scanner instance. At 10,000 tracked agent/session pairs, additional sessions fail closed until the instance is replaced.
+
+The trusted dispatcher supplies `toolChainDepth` (first call is 1) and the exact names in `approvedTools` after authorizing a `requireApproval` match. Keep these fields under application control.
 
 ### Permission Matrix
 
@@ -1118,7 +1130,7 @@ import { ToolPolicyScanner } from "ai-shield-core";
 const pin = ToolPolicyScanner.pinManifest("mcp-crm", [
   "create_lead", "get_leads", "search_leads", "delete_lead",
 ]);
-// pin.toolsHash = SHA-256 of sorted tool names
+// pin.toolsHash covers the JSON array of sorted tool names
 // pin.toolCount = 4
 
 // Later: verify against current tools
@@ -1149,7 +1161,9 @@ const shield = new AIShield({ preset: "public_website" });
 
 ## Cost Tracking
 
-Token counting and budget enforcement. Uses Redis for distributed tracking, falls back to in-memory.
+`checkBudget` reserves estimated spend against both the entity and `global` when configured. The in-memory tracker is local to one instance. Use a shared Redis store across processes. Supply the initialized client as `cost.store`. A bare `redisUrl` now raises a configuration error. These limits apply to estimates. Actual charges can exceed a reservation.
+
+Pass the same allowed result to `recordCost` exactly once as its fifth argument. A call without that argument adds an independent charge. To release a reservation for a request known to have incurred no cost, settle it with zero input and output tokens. An unsettled reservation counts until the period rolls over. The adapters settle streams on completion or cancellation and estimate missing usage from bytes.
 
 ### Budget Enforcement
 
@@ -1166,10 +1180,10 @@ const shield = new AIShield({
 
 // Pre-flight check
 const budget = await shield.checkBudget("chatbot", "gpt-4o", 1000, 500);
-// budget.allowed, budget.currentSpend, budget.remainingBudget, budget.warning
+if (!budget.allowed) throw new Error("Budget exceeded");
 
 // Record actual cost
-await shield.recordCost("chatbot", "gpt-4o", promptTokens, completionTokens);
+await shield.recordCost("chatbot", "gpt-4o", promptTokens, completionTokens, budget);
 ```
 
 ### Budget Periods
@@ -1182,18 +1196,21 @@ await shield.recordCost("chatbot", "gpt-4o", promptTokens, completionTokens);
 
 ```ts
 import Redis from "ioredis";
-import { CostTracker } from "ai-shield-core";
+import { AIShield } from "ai-shield-core";
 
 const redis = new Redis(process.env.REDIS_URL);
-const tracker = new CostTracker(budgets, redis);
+const shield = new AIShield({ cost: { budgets, store: redis } });
 ```
 
 ### Model Pricing
 
-Built-in pricing table (Jun 2026):
+The following built-in estimates are in USD. Configure `cost.pricing` for your own rates. Unlisted models return a budget warning and use `cost.unknownPrice`, which defaults to 15 USD input and 75 USD output per million tokens. The Gemini 2.5 Pro estimate uses the higher long-context [text rate](https://cloud.google.com/model-garden/pricing).
 
 | Model | Input/1M | Output/1M |
 |-------|----------|----------|
+| Gemini 2.5 Flash | $0.30 | $2.50 |
+| Gemini 2.5 Flash Lite | $0.10 | $0.40 |
+| Gemini 2.5 Pro | $2.50 | $15.00 |
 | GPT-5.2 | $2.50 | $10.00 |
 | GPT-4o | $2.50 | $10.00 |
 | GPT-4o-mini | $0.15 | $0.60 |
@@ -1240,7 +1257,7 @@ if (checkCanaryLeak(llmResponse, canaryToken)) {
 
 ## Audit Logging
 
-Batched audit logging with pluggable backends. Stores metadata and hashes (not raw content) for GDPR/DSGVO compliance. Supports `console`, `memory`, and `postgresql` stores.
+Audit records include metadata and HMAC-SHA256 identifiers for input and user ID. Supply a secret `audit.hmacKey` for correlation across instances. By default each logger generates a random key. Cache hits carry `cached: true`. PostgreSQL also identifies these in the security reason. Review retention and access controls for the selected `console`, `memory` or `postgresql` store.
 
 ### PostgreSQL Schema
 
@@ -1251,9 +1268,9 @@ CREATE TABLE IF NOT EXISTS ai_shield_audit (
   timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   session_id TEXT,
   agent_id TEXT,
-  user_id_hash VARCHAR(64),          -- SHA-256 (truncated), NOT the raw user id
+  user_id_hash VARCHAR(64),          -- HMAC-SHA256 (truncated)
   request_type VARCHAR(20) NOT NULL, -- 'chat' | 'tool_call'
-  input_hash VARCHAR(64) NOT NULL,   -- SHA-256, NOT the raw input
+  input_hash VARCHAR(64) NOT NULL,   -- HMAC-SHA256
   input_token_count INTEGER,
   model TEXT,
   security_decision VARCHAR(10) NOT NULL, -- 'allow' | 'warn' | 'block'
@@ -1411,7 +1428,7 @@ npm run test:new-sdk-peers       # AI SDK and Google Gen AI on Node 22
 npm run test:new-sdk-peers -- google-genai # GenAI-only gate on Node 20
 ```
 
-Version 0.7.0 passed 1,614 tests in 63 files on Node.js 22 and 24. With the default policy the 358-case ingestion suite detected all 12 attack examples. Four of 164 benign examples warned and none blocked. Keep the underlying evidence untrusted, including low-severity examples. See the [migration notes](CHANGELOG.md) for the opt-in reporting policy.
+Version 0.8.0 includes 1,638 tests across 64 files. With the default policy the 358-case ingestion suite detected all 12 attack examples. Four of 164 benign examples warned and none blocked. Keep the underlying evidence untrusted, including low-severity examples. See the [migration notes](CHANGELOG.md) for the opt-in reporting policy.
 
 Version 0.6.0 passed 1,557 tests across 61 files. The [release notes](https://github.com/studiomeyer-io/ai-shield/releases/tag/v0.6.0) include migration guidance and a category breakdown for 358 ingestion fixtures.
 

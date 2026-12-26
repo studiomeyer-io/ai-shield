@@ -1,6 +1,6 @@
 import type { ScanResult } from "ai-shield-core";
 import type { ShieldMiddlewareConfig } from "./shared.js";
-import { defaultGetInput, scanRequest } from "./shared.js";
+import { defaultGetInput, scanRequest, queryInput } from "./shared.js";
 
 // ============================================================
 // Express Middleware — AI Shield route guard
@@ -58,7 +58,7 @@ export function shieldMiddleware(
   return (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
     // Skip non-mutating methods
     if (
-      req.method === "GET" ||
+      (req.method === "GET" && !config.scanQuery) ||
       req.method === "HEAD" ||
       req.method === "OPTIONS"
     ) {
@@ -66,16 +66,23 @@ export function shieldMiddleware(
     }
 
     // Skip configured paths
-    if (config.skipPaths?.some((p) => req.path.startsWith(p))) {
+    if (
+      config.skipPaths?.some(
+        (p) =>
+          req.path === p || req.path.startsWith(p.endsWith("/") ? p : p + "/"),
+      )
+    ) {
       return next();
     }
 
     const getInput = config.getInput ?? defaultGetInput;
-    const input = getInput(req.body);
-
-    // No scannable content — pass through
+    const input =
+      req.method === "GET" ? queryInput(req.url) : getInput(req.body);
     if (!input) {
-      return next();
+      if (config.onUnscannable === "pass" || req.method === "GET")
+        return next();
+      res.status(400).json({ error: "No scannable input" });
+      return;
     }
 
     const context = config.getContext?.(req) ?? {};

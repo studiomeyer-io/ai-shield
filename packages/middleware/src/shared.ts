@@ -33,51 +33,64 @@ export interface ShieldMiddlewareConfig {
   onWarning?: (result: ScanResult) => void;
   /** Skip scanning for certain paths */
   skipPaths?: string[];
+  scanQuery?: boolean;
+  onUnscannable?: "block" | "pass";
 }
 
 /** Default: extract text from common chat API body shapes */
 export function defaultGetInput(body: unknown): string | null {
   if (!body || typeof body !== "object") return null;
-
-  const obj = body as Record<string, unknown>;
-
-  // Direct message field
-  if (typeof obj.message === "string") return obj.message;
-  if (typeof obj.input === "string") return obj.input;
-  if (typeof obj.prompt === "string") return obj.prompt;
-  if (typeof obj.text === "string") return obj.text;
-  if (typeof obj.content === "string") return obj.content;
-  if (typeof obj.query === "string") return obj.query;
-
-  // OpenAI-style messages array
-  if (Array.isArray(obj.messages)) {
-    const parts: string[] = [];
-    for (const message of obj.messages) {
-      if (!message || typeof message !== "object") continue;
-      const msg = message as Record<string, unknown>;
-      if (msg.role !== "user" && msg.role !== "tool" && msg.role !== "function")
-        continue;
-      if (typeof msg.content === "string") parts.push(msg.content);
-      else if (Array.isArray(msg.content)) {
-        for (const block of msg.content) {
-          if (
-            block &&
-            typeof block === "object" &&
-            block.type === "text" &&
-            typeof block.text === "string"
-          ) {
-            parts.push(block.text);
-          }
-        }
+  const carriers = new Set([
+    "message",
+    "input",
+    "prompt",
+    "text",
+    "content",
+    "query",
+    "messages",
+    "contents",
+    "system",
+    "instructions",
+    "systeminstruction",
+    "parts",
+    "tool_result",
+    "tools",
+  ]);
+  const parts: string[] = [];
+  if (
+    !Array.isArray(body) &&
+    !Object.keys(body).some((key) => carriers.has(key.toLowerCase()))
+  )
+    return null;
+  const stack: unknown[] = [body];
+  const seen = new WeakSet<object>();
+  while (stack.length) {
+    const item = stack.pop();
+    if (typeof item === "string" && item) parts.push(item);
+    else if (item && typeof item === "object") {
+      if (seen.has(item)) return null;
+      seen.add(item);
+      const entries = Object.entries(item);
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const [key, value] = entries[i]!;
+        if (key !== "role" && key !== "type") stack.push(value);
       }
     }
-    if (parts.length > 0) return parts.join("\n");
   }
-
-  return null;
+  return parts.length ? parts.join("\n") : null;
 }
 
-/** Default blocked response */
+/** Decode keys and values, including repeated parameters. */
+export function queryInput(url: string): string | null {
+  const values = Array.from(
+    new URLSearchParams(
+      url.includes("?") ? url.slice(url.indexOf("?") + 1) : "",
+    ),
+    ([key, value]) => key + "=" + value,
+  );
+  return values.length ? values.join("\n") : null;
+}
+
 export function defaultBlockedResponse(result: ScanResult): {
   status: number;
   body: unknown;
@@ -89,7 +102,6 @@ export function defaultBlockedResponse(result: ScanResult): {
       decision: result.decision,
       violations: result.violations.map((v) => ({
         type: v.type,
-        message: v.message,
       })),
     },
   };

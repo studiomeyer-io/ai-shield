@@ -188,6 +188,35 @@ describe("ShieldedGoogleGenAI", () => {
     });
   });
 
+  it("keeps variable-length masks local to each turn and block", async () => {
+    const shieldInstance = new AIShield({ pii: { action: "mask" } });
+    const texts = [
+      "first alexander@example.com",
+      "second ab@example.org",
+      "third line\nkept",
+    ];
+    const expected = [
+      "first a***@example.com",
+      "second a***@example.org",
+      texts[2],
+    ];
+    const contents = [
+      { role: "user", parts: [{ text: texts[0]! }] },
+      { role: "user", parts: [{ text: texts[1]! }, { text: texts[2]! }] },
+    ];
+    const { client, calls } = mockGenAIClient();
+    await new ShieldedGoogleGenAI(client, {
+      shieldInstance,
+    }).models.generateContent({ model: "gemini-2.5-flash", contents });
+    const sent = calls[0];
+    expect(sent).toMatchObject({
+      contents: [
+        { parts: [{ text: expected[0] }] },
+        { parts: [{ text: expected[1] }, { text: expected[2] }] },
+      ],
+    });
+    await shieldInstance.close();
+  });
   describe("PII masking", () => {
     it("masks PII before sending to the model", async () => {
       const { client, calls } = mockGenAIClient({ text: "OK" });
@@ -379,6 +408,7 @@ describe("ShieldedGoogleGenAI", () => {
     it("includes tools from config.tools in scan context", async () => {
       const { client } = mockGenAIClient();
       const shielded = new ShieldedGoogleGenAI(client, {
+        agentId: "default",
         shieldInstance: new AIShield({
           tools: {
             enabled: true,

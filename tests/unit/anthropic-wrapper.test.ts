@@ -98,6 +98,43 @@ describe("ShieldedAnthropic", () => {
     });
   });
 
+  it("keeps variable-length masks local to each turn and block", async () => {
+    const shieldInstance = new AIShield({ pii: { action: "mask" } });
+    const texts = [
+      "first alexander@example.com",
+      "second ab@example.org",
+      "third line\nkept",
+    ];
+    const expected = [
+      "first a***@example.com",
+      "second a***@example.org",
+      texts[2],
+    ];
+    const messages = [
+      { role: "user" as const, content: texts[0]! },
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: texts[1]! },
+          { type: "text" as const, text: texts[2]! },
+        ],
+      },
+    ];
+    const client = mockAnthropic();
+    const capture = vi.spyOn(client.messages, "create");
+    await new ShieldedAnthropic(client, { shieldInstance }).createMessage({
+      model: "sonnet",
+      max_tokens: 100,
+      messages,
+    });
+    expect(capture.mock.calls[0]![0]).toMatchObject({
+      messages: [
+        { content: expected[0] },
+        { content: [{ text: expected[1] }, { text: expected[2] }] },
+      ],
+    });
+    await shieldInstance.close();
+  });
   describe("PII masking", () => {
     it("masks PII before sending to Anthropic", async () => {
       let capturedMessages: unknown = null;

@@ -87,6 +87,7 @@ export interface OnnxClassifierConfig {
    * the standard DeBERTa fine-tune recipe.
    */
   maxLength?: number;
+  onError?: "allow" | "warn" | "block";
 }
 
 export class OnnxInjectionScanner implements Scanner {
@@ -108,6 +109,7 @@ export class OnnxInjectionScanner implements Scanner {
       threshold: config.threshold ?? 0.85,
       outputName: config.outputName,
       injectionClassIndex: config.injectionClassIndex ?? 1,
+      onError: config.onError ?? "warn",
       maxLength: config.maxLength ?? config.tokenizer.modelMaxLength ?? 512,
     };
   }
@@ -115,7 +117,9 @@ export class OnnxInjectionScanner implements Scanner {
   async scan(input: string, _context: ScanContext): Promise<ScannerResult> {
     const start = performance.now();
     try {
-      const probability = await this.predict(input);
+      const tokens = this.cfg.tokenizer.encode(input);
+      const probability = await this.classify(tokens);
+      const truncated = tokens.input_ids.length > this.cfg.maxLength;
       const violations: Violation[] = [];
       let decision: ScannerResult["decision"] = "allow";
 
@@ -141,16 +145,24 @@ export class OnnxInjectionScanner implements Scanner {
         });
       }
 
+      if (truncated) {
+        if (decision === "allow") decision = "warn";
+        violations.push({
+          type: "content_policy",
+          scanner: this.name,
+          score: 0,
+          threshold: this.cfg.threshold,
+          message: "Classifier input truncated",
+          truncated: true,
+        });
+      }
       return {
         decision,
         violations,
         durationMs: performance.now() - start,
       };
     } catch (err) {
-      // ML errors must not take down the entire chain — degrade gracefully
-      // to "allow" with a synthetic violation so the audit log shows
-      // something went wrong without blocking traffic.
-      //
+      // Error behavior is configurable. Always include a diagnostic.
       // Critic H4 round 1 — the raw error message can contain file
       // paths (model location), native library symbols, or deployment-
       // internal strings. Strip absolute paths before they hit the audit
@@ -163,14 +175,14 @@ export class OnnxInjectionScanner implements Scanner {
         ? rawMessage
         : sanitizeOnnxErrorMessage(rawMessage);
       return {
-        decision: "allow",
+        decision: this.cfg.onError,
         violations: [
           {
             type: "content_policy",
             scanner: this.name,
             score: 0,
             threshold: this.cfg.threshold,
-            message: "ML classifier failed — degraded to allow",
+            message: `ML classifier failed (${this.cfg.onError})`,
             detail: safeDetail,
           },
         ],
@@ -181,7 +193,12 @@ export class OnnxInjectionScanner implements Scanner {
 
   /** Direct probability access — useful for tests + custom flows. */
   async predict(input: string): Promise<number> {
-    const tokens = this.cfg.tokenizer.encode(input);
+    return this.classify(this.cfg.tokenizer.encode(input));
+  }
+
+  private async classify(
+    tokens: ReturnType<OnnxClassifierConfig["tokenizer"]["encode"]>,
+  ): Promise<number> {
     const trunc = truncate(tokens, this.cfg.maxLength);
 
     const inputIds = BigInt64Array.from(trunc.input_ids.map((n) => BigInt(n)));
@@ -221,6 +238,8 @@ export class OnnxInjectionScanner implements Scanner {
     const logits = Array.from(tensor.data as ArrayLike<number>).map((n) =>
       Number(n),
     );
+    if (!logits.every(Number.isFinite))
+      throw new Error("Invalid classifier output");
     const probs = softmax(logits);
     const idx = this.cfg.injectionClassIndex;
     if (idx < 0 || idx >= probs.length) {

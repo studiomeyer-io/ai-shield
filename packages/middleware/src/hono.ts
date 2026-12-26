@@ -1,6 +1,6 @@
 import type { ScanResult } from "ai-shield-core";
 import type { ShieldMiddlewareConfig } from "./shared.js";
-import { defaultGetInput, scanRequest } from "./shared.js";
+import { defaultGetInput, scanRequest, queryInput } from "./shared.js";
 
 // ============================================================
 // Hono Middleware — AI Shield route guard
@@ -54,7 +54,7 @@ export function shieldMiddleware(
   return async (c: HonoContext, next: HonoNext): Promise<Response | void> => {
     // Skip non-mutating methods
     if (
-      c.req.method === "GET" ||
+      (c.req.method === "GET" && !config.scanQuery) ||
       c.req.method === "HEAD" ||
       c.req.method === "OPTIONS"
     ) {
@@ -62,27 +62,37 @@ export function shieldMiddleware(
     }
 
     // Skip configured paths
-    if (config.skipPaths?.some((p) => c.req.path.startsWith(p))) {
+    if (
+      config.skipPaths?.some(
+        (p) =>
+          c.req.path === p ||
+          c.req.path.startsWith(p.endsWith("/") ? p : p + "/"),
+      )
+    ) {
       return next();
     }
 
     // Parse body
     let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      // No JSON body — pass through
-      return next();
+    if (c.req.method !== "GET") {
+      try {
+        body = await c.req.json();
+      } catch {
+        return config.onUnscannable === "pass"
+          ? next()
+          : c.json({ error: "Invalid request body" }, 400);
+      }
     }
-
-    const getInput = config.getInput ?? defaultGetInput;
-    const input = getInput(body);
-
+    const input =
+      c.req.method === "GET"
+        ? queryInput(c.req.url)
+        : (config.getInput ?? defaultGetInput)(body);
     if (!input) {
-      return next();
+      if (config.onUnscannable === "pass" || c.req.method === "GET")
+        return next();
+      return c.json({ error: "No scannable input" }, 400);
     }
 
-    // Build context from headers
     const headers: Record<string, string | string[] | undefined> = {};
     c.req.raw.headers.forEach((value, key) => {
       headers[key] = value;

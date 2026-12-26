@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { AuditRecord, ScanResult, ScanContext } from "../types.js";
 import type { AuditStore } from "./types.js";
 
@@ -9,18 +9,22 @@ import type { AuditStore } from "./types.js";
 // ============================================================
 
 export interface AuditLoggerConfig {
+  hmacKey?: string | Uint8Array;
   store: AuditStore;
   batchSize?: number;
   flushIntervalMs?: number;
 }
 
 export class AuditLogger {
+  private readonly key: string | Uint8Array;
   private store: AuditStore;
   private buffer: AuditRecord[] = [];
   private batchSize: number;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(config: AuditLoggerConfig) {
+    this.key = config.hmacKey ?? randomBytes(32);
+    if (!this.key.length) throw new Error("Empty audit key");
     this.store = config.store;
     this.batchSize = config.batchSize ?? 100;
     const flushMs = config.flushIntervalMs ?? 1000;
@@ -49,17 +53,22 @@ export class AuditLogger {
   ): Promise<void> {
     const record: AuditRecord = {
       id: randomUUID(),
+      cached: result.meta.cached,
       timestamp: new Date(),
       sessionId: context.sessionId,
       agentId: context.agentId,
       userIdHash: context.userId
-        ? createHash("sha256")
+        ? createHmac("sha256", this.key)
+            .update("user:")
             .update(context.userId)
             .digest("hex")
             .substring(0, 32)
         : undefined,
       requestType: context.tools?.length ? "tool_call" : "chat",
-      inputHash: createHash("sha256").update(input).digest("hex"),
+      inputHash: createHmac("sha256", this.key)
+        .update("input:")
+        .update(input)
+        .digest("hex"),
       inputTokenCount: Math.ceil(input.length / 4), // rough estimate
       model: extra.model,
       securityDecision: result.decision,
@@ -67,7 +76,7 @@ export class AuditLogger {
         result.violations.length > 0
           ? result.violations.map((v) => v.message).join("; ")
           : undefined,
-      violations: result.violations,
+      violations: structuredClone(result.violations),
       scanDurationMs: result.meta.scanDurationMs,
       outputTokenCount: extra.outputTokenCount,
       toolsCalled: extra.toolsCalled,
@@ -131,7 +140,7 @@ export class ConsoleAuditStore implements AuditStore {
         : "";
     // Using stderr to not interfere with application output
     process.stderr.write(
-      `[AI-Shield] ${icon} | ${record.scanDurationMs.toFixed(1)}ms | agent=${record.agentId ?? "-"} | ${record.inputHash.substring(0, 8)}...${violations}\n`,
+      `[AI-Shield] ${icon}${record.cached ? " (cached)" : ""} | ${record.scanDurationMs.toFixed(1)}ms | agent=${record.agentId ?? "-"} | ${record.inputHash.substring(0, 8)}...${violations}\n`,
     );
   }
 }

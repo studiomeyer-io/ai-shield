@@ -376,7 +376,9 @@ function buildInsert(records: AuditRecord[]): InsertStatement {
       record.inputTokenCount ?? null,
       record.model ?? null,
       record.securityDecision,
-      record.securityReason ?? null,
+      record.cached
+        ? `[cached] ${record.securityReason ?? record.securityDecision}`
+        : (record.securityReason ?? null),
       // Explicit stringify → predictable jsonb input independent of the
       // driver's object serialization.
       JSON.stringify(record.violations ?? []),

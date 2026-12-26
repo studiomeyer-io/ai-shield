@@ -40,7 +40,9 @@ describe("Middleware Shared", () => {
           { role: "user", content: "Tell me more." },
         ],
       };
-      expect(defaultGetInput(body)).toBe("What is AI?\nTell me more.");
+      expect(defaultGetInput(body)).toBe(
+        "You are helpful.\nWhat is AI?\nAI is...\nTell me more.",
+      );
     });
 
     it("includes tool and legacy function messages and multipart text", () => {
@@ -67,22 +69,22 @@ describe("Middleware Shared", () => {
       expect(defaultGetInput(42)).toBeNull();
     });
 
-    it("ignores non-user messages", () => {
+    it("includes non-user messages", () => {
       const body = {
         messages: [
           { role: "system", content: "System prompt" },
           { role: "assistant", content: "Previous response" },
         ],
       };
-      expect(defaultGetInput(body)).toBeNull();
+      expect(defaultGetInput(body)).toBe("System prompt\nPrevious response");
     });
 
-    it("prioritizes direct fields over messages array", () => {
+    it("includes direct fields and messages array", () => {
       const body = {
         message: "direct",
         messages: [{ role: "user", content: "from array" }],
       };
-      expect(defaultGetInput(body)).toBe("direct");
+      expect(defaultGetInput(body)).toBe("direct\nfrom array");
     });
   });
 
@@ -116,7 +118,7 @@ describe("Middleware Shared", () => {
       expect(body.decision).toBe("block");
       expect(body.violations).toHaveLength(1);
       expect(body.violations[0]!.type).toBe("prompt_injection");
-      expect(body.violations[0]!.message).toBe("Injection detected");
+      expect(body.violations[0]).not.toHaveProperty("message");
     });
 
     it("maps multiple violations", () => {

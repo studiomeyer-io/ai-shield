@@ -36,6 +36,7 @@ export type ViolationType =
   | "trust_propagation";
 
 export interface Violation {
+  truncated?: boolean;
   type: ViolationType;
   scanner: string;
   score: number;
@@ -141,6 +142,9 @@ export interface ScanContext {
   locale?: string;
   preset?: PresetName;
   tools?: ToolCall[];
+  /** Set by the trusted dispatcher, never by model-supplied arguments. */
+  approvedTools?: readonly string[];
+  toolChainDepth?: number;
   /**
    * Provenance of the content being scanned. Defaults to `"user"` when
    * unset. Set to `"rag"`/`"tool-desc"`/`"memory"`/`"web"`/`"agent-output"`
@@ -366,6 +370,7 @@ export interface BudgetCheckResult {
 // --- Audit Types ---
 
 export interface AuditRecord {
+  cached?: boolean;
   id: string;
   timestamp: Date;
   sessionId?: string;
@@ -404,13 +409,18 @@ export interface PIIConfig {
 }
 
 export interface CostConfig {
+  unknownPrice?: ModelPricing;
   enabled?: boolean;
   budgets?: Record<string, BudgetConfig>;
   pricing?: Record<string, { inputPer1M: number; outputPer1M: number }>;
+  /** Supply a shared store for cross-process budget reservations. */
+  store?: CounterStoreLike;
+  /** @deprecated Pass an initialized client in store. */
   redisUrl?: string;
 }
 
 export interface AuditConfig {
+  hmacKey?: string | Uint8Array;
   enabled?: boolean;
   /**
    * Named store, or a custom {@link AuditStore} instance (e.g. a

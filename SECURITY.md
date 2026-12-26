@@ -23,9 +23,10 @@ The following are in scope:
 - Audit logging data leaks (raw content exposure)
 - Cache poisoning or collision attacks
 - Cost tracking bypass
+- Unexpected resource consumption within documented size limits
+- Tool permissions, SDK adapters, middleware and output checks
 
 The following are out of scope:
-- Denial of service via large inputs (expected behavior — use input size limits)
 - False positives in heuristic detection (open a regular issue)
 - Vulnerabilities in peer dependencies (report to those projects)
 
@@ -61,5 +62,5 @@ release line before reporting.
 
 | Version | Supported |
 |---------|-----------|
-| 0.5.x   | Yes       |
-| < 0.5   | No — please upgrade |
+| 0.8.x   | Yes       |
+| < 0.8   | No. Please upgrade. |

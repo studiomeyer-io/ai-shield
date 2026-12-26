@@ -157,12 +157,11 @@ export class ShieldedGemini {
 
   /** Build scan context from contents */
   private buildContext(params: GeminiInputParams): ScanContext {
-    if (this.config.contextFactory) {
-      return this.config.contextFactory(params.contents);
-    }
-
-    const context: ScanContext = {};
-    if (this.config.agentId) {
+    // A custom context can add authorization metadata. Always include SDK tools.
+    const context: ScanContext = {
+      ...this.config.contextFactory?.(params.contents),
+    };
+    if (!context.agentId && this.config.agentId) {
       context.agentId = this.config.agentId;
     }
 
@@ -214,6 +213,7 @@ export class ShieldedGemini {
   private async scanInput(
     request: GeminiInputParams | string | Array<string | GeminiPart>,
   ): Promise<{
+    finish: FinishUsage;
     shieldInstance: AIShield;
     context: ScanContext;
     userContent: string;
@@ -234,6 +234,7 @@ export class ShieldedGemini {
     if (inputResult.decision !== "block" && toolContent) {
       const toolResult = await shieldInstance.scan(toolContent, {
         ...context,
+        tools: undefined,
         source: "tool-output",
       });
       inputResult = {
@@ -272,25 +273,32 @@ export class ShieldedGemini {
     // --- Replace sanitized content if PII was masked ---
     let finalParams = params;
     if (inputResult.sanitized !== userContent) {
-      finalParams = this.replaceUserContent(params, inputResult.sanitized);
+      finalParams = this.replaceUserContent(params, (text) =>
+        shieldInstance.redactPart(text),
+      );
     }
 
     // --- Cost pre-check ---
-    if (this.config.agentId) {
-      const estimate = await shieldInstance.checkBudget(
-        this.config.agentId,
-        this.config.modelName ?? "gemini-pro", // Gemini SDK doesn't expose model name in params
-        userContent.length * 0.75, // rough token estimate
+    const { estimate, finish } = await shieldInstance.beginUsage(
+      context.agentId ?? this.config.agentId ?? "global",
+      this.config.modelName ?? "gemini-pro",
+      params,
+    );
+    if (!estimate.allowed) {
+      throw new ShieldBudgetError(
+        `Budget exceeded: $${estimate.currentSpend.toFixed(4)} / $${(estimate.currentSpend + estimate.remainingBudget).toFixed(4)}`,
+        estimate,
       );
-      if (!estimate.allowed) {
-        throw new ShieldBudgetError(
-          `Budget exceeded: $${estimate.currentSpend.toFixed(4)} / $${(estimate.currentSpend + estimate.remainingBudget).toFixed(4)}`,
-          estimate,
-        );
-      }
     }
 
-    return { shieldInstance, context, userContent, inputResult, finalParams };
+    return {
+      finish,
+      shieldInstance,
+      context,
+      userContent,
+      inputResult,
+      finalParams,
+    };
   }
 
   /** Run the dedicated OutputScanner if `outputScan` is configured. */
@@ -318,24 +326,13 @@ export class ShieldedGemini {
       };
     }
   > {
-    const { shieldInstance, context, inputResult, finalParams } =
+    const { shieldInstance, context, inputResult, finalParams, finish } =
       await this.scanInput(request);
 
     // --- Make the actual API call ---
     const result = await this.client.generateContent(finalParams);
 
-    // --- Record cost ---
-    if (this.config.agentId && result.response.usageMetadata) {
-      const usage = result.response.usageMetadata;
-      await shieldInstance.recordCost(
-        this.config.agentId,
-        this.config.modelName ?? "gemini-pro",
-        usage.promptTokenCount ?? 0,
-        usage.candidatesTokenCount ?? 0,
-      );
-    }
-
-    // --- Scan output ---
+    // Settle usage before output processing.
     // text() throws if the response was blocked — guard once and reuse.
     let outputText = "";
     try {
@@ -343,9 +340,17 @@ export class ShieldedGemini {
     } catch {
       // blocked / no text candidate — leave empty
     }
+    await finish(
+      outputText,
+      result.response.usageMetadata?.promptTokenCount,
+      result.response.usageMetadata?.candidatesTokenCount,
+    );
     let outputResult: ScanResult | undefined;
     if (this.config.scanOutput && outputText) {
-      outputResult = await shieldInstance.scan(outputText, context);
+      outputResult = await shieldInstance.scan(outputText, {
+        ...context,
+        tools: undefined,
+      });
     }
     const outputScan = await this.runOutputScan(outputText, context);
 
@@ -359,7 +364,7 @@ export class ShieldedGemini {
   async generateContentStream<
     Request extends GeminiInputParams | string | Array<string | GeminiPart>,
   >(request: Request): Promise<ShieldedGeminiStream> {
-    const { shieldInstance, context, inputResult, finalParams } =
+    const { shieldInstance, context, inputResult, finalParams, finish } =
       await this.scanInput(request);
 
     // --- Make streaming API call ---
@@ -372,8 +377,7 @@ export class ShieldedGemini {
       shieldInstance,
       context,
       this.config.scanOutput ?? false,
-      this.config.agentId,
-      this.config.modelName ?? "gemini-pro",
+      finish,
       this.config.outputScan,
     );
   }
@@ -381,17 +385,14 @@ export class ShieldedGemini {
   /** Replace user content with sanitized version */
   private replaceUserContent(
     params: GeminiInputParams,
-    sanitized: string,
+    redact: (text: string) => string,
   ): GeminiInputParams {
     const contents = params.contents.map((content) => {
       if (content.role && content.role !== "user") return content;
 
-      let remaining = sanitized;
       const newParts = content.parts.map((part) => {
         if (part.text) {
-          const replacement = remaining.substring(0, part.text.length);
-          remaining = remaining.substring(part.text.length + 1); // +1 for \n
-          return { ...part, text: replacement };
+          return { ...part, text: redact(part.text) };
         }
         return part;
       });
@@ -435,8 +436,7 @@ export class ShieldedGeminiStream implements AsyncIterable<GeminiResponse> {
   private _context: ScanContext;
   private _scanOutput: boolean;
   private _outputScan: boolean | OutputScanConfig | undefined;
-  private _agentId: string | undefined;
-  private _modelName: string;
+  private readonly finish: FinishUsage;
 
   constructor(
     stream: AsyncGenerator<GeminiResponse>,
@@ -445,8 +445,7 @@ export class ShieldedGeminiStream implements AsyncIterable<GeminiResponse> {
     shieldInstance: AIShield,
     context: ScanContext,
     scanOutput: boolean,
-    agentId: string | undefined,
-    modelName: string,
+    finish: FinishUsage,
     outputScan?: boolean | OutputScanConfig,
   ) {
     this._stream = stream;
@@ -456,56 +455,52 @@ export class ShieldedGeminiStream implements AsyncIterable<GeminiResponse> {
     this._context = context;
     this._scanOutput = scanOutput;
     this._outputScan = outputScan;
-    this._agentId = agentId;
-    this._modelName = modelName;
+    this.finish = finish;
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<GeminiResponse> {
-    for await (const chunk of this._stream) {
-      // Accumulate text content
-      try {
-        const text = chunk.text();
-        if (text) {
-          this._fullText += text;
-        }
-      } catch {
-        // text() can throw if chunk has no text candidates
-      }
-
-      yield chunk;
-    }
-
-    // --- Post-stream: record cost from aggregated response ---
+    let usage: GeminiUsageMetadata | undefined;
+    const finalUsage = this._responsePromise.then(
+      (r) => r.usageMetadata,
+      () => undefined,
+    );
     try {
-      const finalResponse = await this._responsePromise;
-      if (this._agentId && finalResponse.usageMetadata) {
-        const usage = finalResponse.usageMetadata;
-        await this._shieldInstance.recordCost(
-          this._agentId,
-          this._modelName,
-          usage.promptTokenCount ?? 0,
-          usage.candidatesTokenCount ?? 0,
-        );
+      for await (const chunk of this._stream) {
+        // Accumulate text content
+        try {
+          const text = chunk.text();
+          if (text) {
+            this._fullText += text;
+          }
+        } catch {
+          // text() can throw if chunk has no text candidates
+        }
+
+        usage = chunk.usageMetadata ?? usage;
+        yield chunk;
       }
-    } catch {
-      // aggregated response may fail — ignore for cost tracking
+      usage = await finalUsage;
+    } finally {
+      await this.finish(
+        this._fullText,
+        usage?.promptTokenCount,
+        usage?.candidatesTokenCount,
+      );
     }
 
-    // --- Post-stream: scan output ---
     if (this._scanOutput && this._fullText) {
-      this._outputResult = await this._shieldInstance.scan(
-        this._fullText,
-        this._context,
-      );
+      this._outputResult = await this._shieldInstance.scan(this._fullText, {
+        ...this._context,
+        tools: undefined,
+      });
     }
     if (this._outputScan && this._fullText) {
       const cfg = this._outputScan === true ? {} : this._outputScan;
       const mod = await import("ai-shield-core");
-      this._outputScanResult = await mod.scanOutput(
-        this._fullText,
-        cfg,
-        this._context,
-      );
+      this._outputScanResult = await mod.scanOutput(this._fullText, cfg, {
+        ...this._context,
+        tools: undefined,
+      });
     }
 
     this._done = true;
@@ -580,3 +575,5 @@ export class ShieldBudgetError extends Error {
     this.name = "ShieldBudgetError";
   }
 }
+
+type FinishUsage = Awaited<ReturnType<AIShield["beginUsage"]>>["finish"];
