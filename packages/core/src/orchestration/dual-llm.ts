@@ -173,7 +173,7 @@ export function createDualLLM(config: DualLLMConfig): DualLLM {
         scan = await scanIngested(output, "agent-output", { strictness });
         const reserved = [output, task].some(
           (text) =>
-            /<\s*\/?\s*(?:QUARANTINED_DATA|UNTRUSTED_CONTENT|BLOCKED_CONTENT)\b/i.test(
+            /<\s*(?:\/\s*)?(?:QUARANTINED_DATA|UNTRUSTED_CONTENT|BLOCKED_CONTENT)\b/i.test(
               text.normalize("NFKC"),
             ) ||
             text.includes(fence.open) ||
