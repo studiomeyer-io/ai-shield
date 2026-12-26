@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import type {
   ShieldConfig,
+  BudgetCheckResult,
   ScanResult,
   ScanContext,
   ToolPolicy,
@@ -21,6 +23,7 @@ import { ScanLRUCache } from "./cache/lru.js";
 // ============================================================
 
 export class AIShield {
+  private piiScanner?: PIIScanner;
   private chain: ScannerChain;
   private policyEngine: PolicyEngine;
   private costTracker: CostTracker | null;
@@ -37,9 +40,21 @@ export class AIShield {
     this.setupScanners(config);
 
     // Cost tracker (optional, needs Redis for distributed use)
+    if (
+      config.cost?.enabled !== false &&
+      config.cost?.budgets &&
+      config.cost.redisUrl &&
+      !config.cost.store
+    )
+      throw new Error(
+        "Provide an initialized cost.store for distributed budgets",
+      );
     this.costTracker =
       config.cost?.enabled !== false && config.cost?.budgets
-        ? new CostTracker(config.cost.budgets)
+        ? new CostTracker(config.cost.budgets, config.cost.store, {
+            pricing: config.cost.pricing,
+            unknownPrice: config.cost.unknownPrice,
+          })
         : null;
 
     // Audit logger (optional)
@@ -58,12 +73,10 @@ export class AIShield {
   /** Scan input text — the main API */
   async scan(input: string, context: ScanContext = {}): Promise<ScanResult> {
     // Apply preset if not set in context
-    if (!context.preset) {
-      context.preset = this.config.preset ?? "public_website";
-    }
-
-    // Fail closed before scanning. Measure UTF-8 bytes; an invalid override
-    // cannot disable the guard. Preserve the original text in the result.
+    context = {
+      ...context,
+      preset: context.preset ?? this.config.preset ?? "public_website",
+    };
     const guardStart = performance.now();
     const oversized = inputSizeViolation(input);
     if (oversized) {
@@ -82,31 +95,16 @@ export class AIShield {
       return result;
     }
 
-    // Check cache
-    if (this.scanCache) {
-      const cacheKey = this.buildCacheKey(input, context);
-      const cached = this.scanCache.get(cacheKey);
-      if (cached) {
-        return { ...cached, meta: { ...cached.meta, cached: true } };
-      }
-    }
-
-    const result = await this.chain.run(input, context);
-
-    // Store in cache
-    if (this.scanCache) {
-      const cacheKey = this.buildCacheKey(input, context);
-      this.scanCache.set(cacheKey, result);
-    }
-
-    // Log to audit if enabled — but never double-log the same input when
-    // a downstream caller re-scans cached content (result.meta.cached is set
-    // by the cache hit path above; here it is always false but we guard to
-    // be explicit and so subclasses extending scan() stay safe).
-    if (this.auditLogger && !result.meta.cached) {
-      void this.auditLogger.log(input, result, context);
-    }
-
+    // A tool call consumes permissions and limits even on identical inputs.
+    const cache = context.tools?.length ? null : this.scanCache;
+    const key = cache ? this.buildCacheKey(input, context) : "";
+    const hit = cache?.get(key);
+    const result = hit
+      ? structuredClone(hit)
+      : await this.chain.run(input, context);
+    if (hit) result.meta.cached = true;
+    else if (cache) cache.set(key, structuredClone(result));
+    if (this.auditLogger) void this.auditLogger.log(input, result, context);
     return result;
   }
 
@@ -134,6 +132,7 @@ export class AIShield {
     model: string,
     inputTokens: number,
     outputTokens: number,
+    reservation?: BudgetCheckResult,
   ) {
     if (!this.costTracker) return null;
     return this.costTracker.recordCost(
@@ -141,10 +140,62 @@ export class AIShield {
       model,
       inputTokens,
       outputTokens,
+      reservation,
     );
   }
 
-  /** Get current spend for an entity */
+  /** Reserve before calling a provider. Settle at most once, including stream cancellation. */
+  async beginUsage(
+    entityId: string,
+    model: string,
+    request: unknown,
+    outputLimit?: number,
+  ) {
+    const input = this.costTracker
+      ? Math.max(1, Buffer.byteLength(JSON.stringify(request) ?? ""))
+      : 1;
+    if (
+      this.costTracker &&
+      outputLimit === undefined &&
+      request &&
+      typeof request === "object"
+    ) {
+      const fields = request as Record<string, unknown>;
+      const generation = (fields.generationConfig ?? fields.config) as
+        Record<string, unknown> | undefined;
+      const limit =
+        fields.max_completion_tokens ??
+        fields.max_tokens ??
+        generation?.maxOutputTokens;
+      if (typeof limit === "number") outputLimit = limit;
+    }
+    const estimate = await this.checkBudget(
+      entityId,
+      model,
+      input,
+      outputLimit ?? 500,
+    );
+    let settled = false;
+    const finish = async (
+      text: string,
+      inputCount?: number,
+      outputCount?: number,
+    ) => {
+      if (settled || !estimate.allowed) return;
+      settled = true;
+      const valid = (n: number | undefined, otherwise: number) =>
+        n !== undefined && Number.isFinite(n) && n > 0 ? n : otherwise;
+      await this.recordCost(
+        entityId,
+        model,
+        valid(inputCount, input),
+        valid(outputCount, Math.max(1, Buffer.byteLength(text))),
+        estimate,
+      );
+    };
+    return { estimate, finish };
+  }
+
   async getCurrentSpend(entityId: string): Promise<number> {
     if (!this.costTracker) return 0;
     return this.costTracker.getCurrentSpend(entityId);
@@ -153,6 +204,11 @@ export class AIShield {
   /** Get the policy engine */
   getPolicy(): PolicyEngine {
     return this.policyEngine;
+  }
+
+  /** Redact a single text block after the combined input has passed scan(). */
+  redactPart(text: string): string {
+    return this.piiScanner?.redact(text) ?? text;
   }
 
   /** Clear the scan cache */
@@ -176,18 +232,22 @@ export class AIShield {
   // --- Private setup ---
 
   private buildCacheKey(input: string, context: ScanContext): string {
-    // Include preset + tool names in key since they affect scan results
-    const parts = [context.preset ?? "default"];
-    if (context.tools?.length) {
-      parts.push(
-        context.tools
-          .map((t) => t.name)
-          .sort()
-          .join(","),
-      );
-    }
-    parts.push(input);
-    return parts.join("\x00");
+    // Tool scans skip the cache. Preserve field boundaries for all other requests.
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          input,
+          context.agentId,
+          context.sessionId,
+          context.userId,
+          context.userType,
+          context.preset,
+          context.locale,
+          context.trustTier,
+          context.source,
+        ]),
+      )
+      .digest("hex");
   }
 
   private setupScanners(config: ShieldConfig): void {
@@ -221,14 +281,23 @@ export class AIShield {
 
     // 2. PII scanner
     if (config.pii?.enabled !== false) {
-      this.chain.add(
-        new PIIScanner({
-          action: config.pii?.action ?? this.policyEngine.getPIIAction(),
-          locale: config.pii?.locale,
-          types: config.pii?.types,
-          allowedTypes: config.pii?.allowedTypes,
-        }),
-      );
+      this.piiScanner = new PIIScanner({
+        action: config.pii?.action ?? this.policyEngine.getPIIAction(),
+        locale: config.pii?.locale,
+        types: {
+          ...(config.pii?.action === undefined
+            ? {
+                credit_card: this.policyEngine.getPIIAction("creditCard"),
+                email: this.policyEngine.getPIIAction("email"),
+                iban: this.policyEngine.getPIIAction("iban"),
+                phone: this.policyEngine.getPIIAction("phone"),
+              }
+            : {}),
+          ...config.pii?.types,
+        },
+        allowedTypes: config.pii?.allowedTypes,
+      });
+      this.chain.add(this.piiScanner);
     }
 
     // 3. Tool policy scanner
@@ -295,6 +364,7 @@ export class AIShield {
 
     return new AuditLogger({
       store,
+      hmacKey: config.audit?.hmacKey,
       batchSize: config.audit?.batchSize,
       flushIntervalMs: config.audit?.flushIntervalMs,
     });

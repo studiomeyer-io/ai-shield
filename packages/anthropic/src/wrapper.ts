@@ -150,12 +150,11 @@ export class ShieldedAnthropic {
 
   /** Build scan context from params */
   private buildContext(params: AnthropicInputParams): ScanContext {
-    if (this.config.contextFactory) {
-      return this.config.contextFactory(params.messages);
-    }
-
-    const context: ScanContext = {};
-    if (this.config.agentId) {
+    // A custom context can add authorization metadata. Always include SDK tools.
+    const context: ScanContext = {
+      ...this.config.contextFactory?.(params.messages),
+    };
+    if (!context.agentId && this.config.agentId) {
       context.agentId = this.config.agentId;
     }
 
@@ -249,6 +248,7 @@ export class ShieldedAnthropic {
 
   /** Scan input and validate budget — shared between streaming and non-streaming */
   private async scanInput(params: AnthropicInputParams): Promise<{
+    finish: FinishUsage;
     shieldInstance: AIShield;
     context: ScanContext;
     userContent: string;
@@ -268,6 +268,7 @@ export class ShieldedAnthropic {
     if (inputResult.decision !== "block" && toolContent) {
       const toolResult = await shieldInstance.scan(toolContent, {
         ...context,
+        tools: undefined,
         source: "tool-output",
       });
       inputResult = {
@@ -320,25 +321,32 @@ export class ShieldedAnthropic {
     // --- Replace sanitized content if PII was masked ---
     let finalParams = params;
     if (inputResult.sanitized !== userContent) {
-      finalParams = this.replaceUserContent(params, inputResult.sanitized);
+      finalParams = this.replaceUserContent(params, (text) =>
+        shieldInstance.redactPart(text),
+      );
     }
 
     // --- Cost pre-check ---
-    if (this.config.agentId) {
-      const estimate = await shieldInstance.checkBudget(
-        this.config.agentId,
-        params.model,
-        userContent.length * 0.75,
+    const { estimate, finish } = await shieldInstance.beginUsage(
+      context.agentId ?? this.config.agentId ?? "global",
+      params.model,
+      params,
+    );
+    if (!estimate.allowed) {
+      throw new ShieldBudgetError(
+        `Budget exceeded: $${estimate.currentSpend.toFixed(4)} / $${(estimate.currentSpend + estimate.remainingBudget).toFixed(4)}`,
+        estimate,
       );
-      if (!estimate.allowed) {
-        throw new ShieldBudgetError(
-          `Budget exceeded: $${estimate.currentSpend.toFixed(4)} / $${(estimate.currentSpend + estimate.remainingBudget).toFixed(4)}`,
-          estimate,
-        );
-      }
     }
 
-    return { shieldInstance, context, userContent, inputResult, finalParams };
+    return {
+      finish,
+      shieldInstance,
+      context,
+      userContent,
+      inputResult,
+      finalParams,
+    };
   }
 
   /** Create message with Shield protection (non-streaming) */
@@ -353,7 +361,7 @@ export class ShieldedAnthropic {
       };
     }
   > {
-    const { shieldInstance, context, inputResult, finalParams } =
+    const { shieldInstance, context, inputResult, finalParams, finish } =
       await this.scanInput(params);
 
     // --- Make the actual API call ---
@@ -363,20 +371,19 @@ export class ShieldedAnthropic {
     })) as AnthropicResponse;
 
     // --- Record actual cost ---
-    if (this.config.agentId && response.usage) {
-      await shieldInstance.recordCost(
-        this.config.agentId,
-        params.model,
-        response.usage.input_tokens,
-        response.usage.output_tokens,
-      );
-    }
-
     // --- Scan output ---
     const outputText = this.extractResponseText(response.content);
+    await finish(
+      outputText,
+      response.usage?.input_tokens,
+      response.usage?.output_tokens,
+    );
     let outputResult: ScanResult | undefined;
     if (this.config.scanOutput && outputText) {
-      outputResult = await shieldInstance.scan(outputText, context);
+      outputResult = await shieldInstance.scan(outputText, {
+        ...context,
+        tools: undefined,
+      });
     }
     const outputScan = await this.runOutputScan(outputText, context);
 
@@ -390,7 +397,7 @@ export class ShieldedAnthropic {
   async createMessageStream<Params extends AnthropicInputParams>(
     params: Params,
   ): Promise<ShieldedAnthropicStream> {
-    const { shieldInstance, context, inputResult, finalParams } =
+    const { shieldInstance, context, inputResult, finalParams, finish } =
       await this.scanInput(params);
 
     // --- Make streaming API call ---
@@ -405,8 +412,7 @@ export class ShieldedAnthropic {
       shieldInstance,
       context,
       this.config.scanOutput ?? false,
-      this.config.agentId,
-      finalParams.model,
+      finish,
       this.config.outputScan,
     );
   }
@@ -414,24 +420,20 @@ export class ShieldedAnthropic {
   /** Replace user content with sanitized version */
   private replaceUserContent(
     params: AnthropicInputParams,
-    sanitized: string,
+    redact: (text: string) => string,
   ): AnthropicInputParams {
     const messages = params.messages.map((msg) => {
       if (msg.role !== "user") return msg;
 
       if (typeof msg.content === "string") {
-        return { ...msg, content: sanitized };
+        return { ...msg, content: redact(msg.content) };
       }
 
       // Multi-block: replace text blocks
       if (Array.isArray(msg.content)) {
-        let remaining = sanitized;
         const newContent = msg.content.map((block) => {
           if (block.type === "text" && "text" in block) {
-            const original = (block as ContentBlockText).text;
-            const replacement = remaining.substring(0, original.length);
-            remaining = remaining.substring(original.length + 1);
-            return { ...block, text: replacement };
+            return { ...block, text: redact((block as ContentBlockText).text) };
           }
           return block;
         });
@@ -473,8 +475,7 @@ export class ShieldedAnthropicStream implements AsyncIterable<AnthropicStreamEve
   private _context: ScanContext;
   private _scanOutput: boolean;
   private _outputScan: boolean | OutputScanConfig | undefined;
-  private _agentId: string | undefined;
-  private _model: string;
+  private readonly finish: FinishUsage;
   private _inputTokens = 0;
   private _outputTokens = 0;
 
@@ -484,8 +485,7 @@ export class ShieldedAnthropicStream implements AsyncIterable<AnthropicStreamEve
     shieldInstance: AIShield,
     context: ScanContext,
     scanOutput: boolean,
-    agentId: string | undefined,
-    model: string,
+    finish: FinishUsage,
     outputScan?: boolean | OutputScanConfig,
   ) {
     this._stream = stream;
@@ -494,59 +494,50 @@ export class ShieldedAnthropicStream implements AsyncIterable<AnthropicStreamEve
     this._context = context;
     this._scanOutput = scanOutput;
     this._outputScan = outputScan;
-    this._agentId = agentId;
-    this._model = model;
+    this.finish = finish;
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<AnthropicStreamEvent> {
-    for await (const event of this._stream) {
-      // Accumulate text from content_block_delta events
-      if (
-        event.type === "content_block_delta" &&
-        event.delta?.type === "text_delta" &&
-        event.delta.text
-      ) {
-        this._fullText += event.delta.text;
-      }
+    try {
+      for await (const event of this._stream) {
+        // Accumulate text from content_block_delta events
+        if (
+          event.type === "content_block_delta" &&
+          event.delta?.type === "text_delta" &&
+          event.delta.text
+        ) {
+          this._fullText += event.delta.text;
+        }
 
-      // Capture usage from message_start
-      if (event.type === "message_start" && event.message?.usage) {
-        this._inputTokens = event.message.usage.input_tokens;
-      }
+        // Capture usage from message_start
+        if (event.type === "message_start" && event.message?.usage) {
+          this._inputTokens = event.message.usage.input_tokens;
+        }
 
-      // Capture output tokens from message_delta
-      if (event.type === "message_delta" && event.usage) {
-        this._outputTokens = event.usage.output_tokens;
-      }
+        // Capture output tokens from message_delta
+        if (event.type === "message_delta" && event.usage) {
+          this._outputTokens = event.usage.output_tokens;
+        }
 
-      yield event;
+        yield event;
+      }
+    } finally {
+      await this.finish(this._fullText, this._inputTokens, this._outputTokens);
     }
 
-    // --- Post-stream: record cost ---
-    if (this._agentId && (this._inputTokens > 0 || this._outputTokens > 0)) {
-      await this._shieldInstance.recordCost(
-        this._agentId,
-        this._model,
-        this._inputTokens,
-        this._outputTokens,
-      );
-    }
-
-    // --- Post-stream: scan output ---
     if (this._scanOutput && this._fullText) {
-      this._outputResult = await this._shieldInstance.scan(
-        this._fullText,
-        this._context,
-      );
+      this._outputResult = await this._shieldInstance.scan(this._fullText, {
+        ...this._context,
+        tools: undefined,
+      });
     }
     if (this._outputScan && this._fullText) {
       const cfg = this._outputScan === true ? {} : this._outputScan;
       const mod = await import("ai-shield-core");
-      this._outputScanResult = await mod.scanOutput(
-        this._fullText,
-        cfg,
-        this._context,
-      );
+      this._outputScanResult = await mod.scanOutput(this._fullText, cfg, {
+        ...this._context,
+        tools: undefined,
+      });
     }
 
     this._done = true;
@@ -616,3 +607,5 @@ export class ShieldBudgetError extends Error {
     this.name = "ShieldBudgetError";
   }
 }
+
+type FinishUsage = Awaited<ReturnType<AIShield["beginUsage"]>>["finish"];

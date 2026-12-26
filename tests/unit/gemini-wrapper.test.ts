@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { AIShield } from "../../packages/core/src/index.js";
 import {
   ShieldedGemini,
@@ -163,6 +163,36 @@ describe("ShieldedGemini", () => {
     });
   });
 
+  it("keeps variable-length masks local to each turn and block", async () => {
+    const shieldInstance = new AIShield({ pii: { action: "mask" } });
+    const texts = [
+      "first alexander@example.com",
+      "second ab@example.org",
+      "third line\nkept",
+    ];
+    const expected = [
+      "first a***@example.com",
+      "second a***@example.org",
+      texts[2],
+    ];
+    const contents = [
+      { role: "user", parts: [{ text: texts[0]! }] },
+      { role: "user", parts: [{ text: texts[1]! }, { text: texts[2]! }] },
+    ];
+    const client = mockGeminiModel();
+    const capture = vi.spyOn(client, "generateContent");
+    await new ShieldedGemini(client, { shieldInstance }).generateContent({
+      contents,
+    });
+    const sent = capture.mock.calls[0]![0];
+    expect(sent).toMatchObject({
+      contents: [
+        { parts: [{ text: expected[0] }] },
+        { parts: [{ text: expected[1] }, { text: expected[2] }] },
+      ],
+    });
+    await shieldInstance.close();
+  });
   describe("PII masking", () => {
     it("masks PII before sending to Gemini", async () => {
       let capturedRequest: unknown = null;
@@ -284,6 +314,7 @@ describe("ShieldedGemini", () => {
     it("includes tools in scan context", async () => {
       const model = mockGeminiModel();
       const shielded = new ShieldedGemini(model, {
+        agentId: "default",
         shieldInstance: new AIShield({
           tools: {
             enabled: true,

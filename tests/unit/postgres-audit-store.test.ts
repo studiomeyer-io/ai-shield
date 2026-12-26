@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import {
   AIShield,
   MemoryAuditStore,
@@ -525,7 +525,7 @@ describe("AIShield — audit store wiring", () => {
   it("accepts a custom AuditStore instance (injected-pool Postgres store)", async () => {
     const pool = makeMockPool();
     const store = new PostgresAuditStore({ pool, autoEnsureSchema: false });
-    const shield = new AIShield({ audit: { store } });
+    const shield = new AIShield({ audit: { store, hmacKey: "test-key" } });
 
     await shield.scan(RAW_INPUT, {
       userId: RAW_USER_ID,
@@ -537,7 +537,13 @@ describe("AIShield — audit store wiring", () => {
     const [text, values] = pool.query.mock.calls[0]!;
     expect(text).toMatch(/^INSERT INTO ai_shield_audit/);
     // DSGVO: hashes persisted, raw scan input + raw userId absent.
-    expect(values).toContain(INPUT_HASH);
+    expect(values).toContain(
+      createHmac("sha256", "test-key")
+        .update("input:")
+        .update(RAW_INPUT)
+        .digest("hex"),
+    );
+    expect(values).not.toContain(INPUT_HASH);
     const everything = text + JSON.stringify(values);
     expect(everything).not.toContain(RAW_INPUT);
     expect(everything).not.toContain(RAW_USER_ID);

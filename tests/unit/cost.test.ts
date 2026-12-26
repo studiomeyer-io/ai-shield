@@ -155,7 +155,7 @@ describe("Model Pricing", () => {
 
     it("falls back for unknown model", () => {
       const pricing = getModelPricing("unknown-model-xyz");
-      expect(pricing.inputPer1M).toBe(0.15); // gpt-4o-mini fallback
+      expect(pricing.inputPer1M).toBeGreaterThanOrEqual(10);
     });
   });
 

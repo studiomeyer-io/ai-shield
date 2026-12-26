@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { AIShield } from "../../packages/core/src/index.js";
 import {
   ShieldedOpenAI,
@@ -113,6 +113,42 @@ describe("ShieldedOpenAI", () => {
     });
   });
 
+  it("keeps variable-length masks local to each turn and block", async () => {
+    const shieldInstance = new AIShield({ pii: { action: "mask" } });
+    const texts = [
+      "first alexander@example.com",
+      "second ab@example.org",
+      "third line\nkept",
+    ];
+    const expected = [
+      "first a***@example.com",
+      "second a***@example.org",
+      texts[2],
+    ];
+    const messages = [
+      { role: "user" as const, content: texts[0]! },
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: texts[1]! },
+          { type: "text" as const, text: texts[2]! },
+        ],
+      },
+    ];
+    const client = mockOpenAI();
+    const capture = vi.spyOn(client.chat.completions, "create");
+    await new ShieldedOpenAI(client, { shieldInstance }).createChatCompletion({
+      model: "gpt-4o",
+      messages,
+    });
+    expect(capture.mock.calls[0]![0]).toMatchObject({
+      messages: [
+        { content: expected[0] },
+        { content: [{ text: expected[1] }, { text: expected[2] }] },
+      ],
+    });
+    await shieldInstance.close();
+  });
   describe("PII masking", () => {
     it("masks PII before sending to LLM", async () => {
       let capturedMessages: unknown = null;
@@ -242,9 +278,26 @@ describe("ShieldedOpenAI", () => {
   });
 
   describe("tool context", () => {
+    it("keeps tool checks active alongside a context factory", async () => {
+      const wrapped = new ShieldedOpenAI(mockOpenAI(), {
+        contextFactory: () => ({ agentId: "default" }),
+        shieldInstance: new AIShield({
+          tools: { policies: { default: { allowed: ["search_*"] } } },
+        }),
+      });
+      await expect(
+        wrapped.createChatCompletion({
+          model: "gpt-4o",
+          messages: [{ role: "user", content: "hello" }],
+          tools: [{ function: { name: "other_tool" } }],
+        }),
+      ).rejects.toThrow(ShieldBlockError);
+      await wrapped.close();
+    });
     it("includes tools in scan context", async () => {
       const client = mockOpenAI();
       const shielded = new ShieldedOpenAI(client, {
+        agentId: "default",
         shieldInstance: new AIShield({
           tools: {
             enabled: true,

@@ -42,10 +42,7 @@ const DESTRUCTIVE_DEFAULTS = [
 ];
 
 const DEFAULTS: Required<
-  Pick<
-    CircuitBreakerConfig,
-    "failureThreshold" | "windowMs" | "cooldownMs"
-  >
+  Pick<CircuitBreakerConfig, "failureThreshold" | "windowMs" | "cooldownMs">
 > = {
   failureThreshold: 5,
   windowMs: 60_000,
@@ -105,13 +102,8 @@ export interface CircuitBreakerOptions {
 export class CircuitBreakerRegistry {
   private configs = new Map<string, Required<CircuitBreakerConfig>>();
   private states = new Map<string, InternalState>();
-  /**
-   * Reserved for distributed-counter mode (e.g. cross-replica state).
-   * The in-process path is the supported v0.2 surface; the store is
-   * accepted so callers wiring up an `ioredis`-shaped backend get a
-   * stable constructor option, and downstream releases can swap the
-   * internal accounting to use it without breaking the API.
-   */
+  /** A shared store adds fixed-window limits across replicas. */
+  private readonly distributed: boolean;
   protected readonly store: CounterStoreLike;
   private readonly maxKeys: number;
 
@@ -119,6 +111,7 @@ export class CircuitBreakerRegistry {
     configs: CircuitBreakerConfig[] = [],
     options: CircuitBreakerOptions = {},
   ) {
+    this.distributed = !!options.counterStore;
     this.store = options.counterStore ?? new InMemoryCounter();
     const envCap = Number(process.env.AI_SHIELD_CIRCUIT_MAX_KEYS);
     this.maxKeys =
@@ -135,15 +128,13 @@ export class CircuitBreakerRegistry {
     this.configs.set(key, {
       tool: config.tool,
       scope: config.scope ?? "",
-      failureThreshold:
-        config.failureThreshold ?? DEFAULTS.failureThreshold,
+      failureThreshold: config.failureThreshold ?? DEFAULTS.failureThreshold,
       windowMs: config.windowMs ?? DEFAULTS.windowMs,
       cooldownMs: config.cooldownMs ?? DEFAULTS.cooldownMs,
       maxCallsPerWindow: config.maxCallsPerWindow ?? Infinity,
       maxWritesPerWindow: config.maxWritesPerWindow ?? Infinity,
       onDestructive: config.onDestructive ?? (() => true),
-      isDestructive:
-        config.isDestructive ?? isLikelyDestructive(config.tool),
+      isDestructive: config.isDestructive ?? isLikelyDestructive(config.tool),
     });
   }
 
@@ -157,141 +148,144 @@ export class CircuitBreakerRegistry {
     context: ScanContext = {},
   ): Promise<CircuitBreakerDecision> {
     const scope = scopeFor(context);
-    const key = keyFor(tool.name, scope);
-    const config = this.configs.get(key) ?? this.configs.get(keyFor(tool.name, ""));
-
-    // No config → no breaker → allow. The caller may still use
-    // the static ToolPolicyScanner for default deny.
-    if (!config) {
-      return { allowed: true, state: "closed" };
-    }
-
-    const state = this.getOrInitState(key);
+    const globalKey = keyFor(tool.name, "");
+    const global = this.configs.get(globalKey);
+    const localKey = keyFor(tool.name, scope);
+    const local = this.configs.get(localKey) ?? global;
     const now = Date.now();
-    prune(state, now, config.windowMs);
-
-    // 1. Open / half-open transitions.
-    if (state.state === "open") {
-      if (now - state.openedAt >= config.cooldownMs) {
+    const entries = [];
+    for (const key of new Set([globalKey, localKey])) {
+      const config = key === globalKey ? global : local;
+      if (!config) {
+        if (this.states.get(key)?.state === "open")
+          return { allowed: false, state: "open", reason: "circuit_open" };
+        continue;
+      }
+      const state = this.getOrInitState(key);
+      prune(state, now, config.windowMs);
+      if (state.state === "open") {
+        const retryAfterMs = config.cooldownMs - (now - state.openedAt);
+        if (retryAfterMs > 0)
+          return {
+            allowed: false,
+            state: "open",
+            reason: "circuit_open",
+            retryAfterMs,
+            message: `Circuit OPEN for ${tool.name}`,
+          };
         state.state = "half-open";
-      } else {
+      }
+      const reason =
+        state.calls.length >= config.maxCallsPerWindow
+          ? "rate_limit"
+          : config.isDestructive &&
+              state.writes.length >= config.maxWritesPerWindow
+            ? "blast_radius_exceeded"
+            : undefined;
+      if (reason)
         return {
           allowed: false,
-          state: "open",
-          reason: "circuit_open",
-          retryAfterMs: config.cooldownMs - (now - state.openedAt),
-          message: `Circuit OPEN for ${tool.name}${scope ? `@${scope}` : ""}`,
+          state: state.state,
+          reason,
+          retryAfterMs: config.windowMs,
+          message:
+            reason === "rate_limit"
+              ? "Rate limit exceeded"
+              : `Blast-radius cap exceeded for ${tool.name}`,
         };
-      }
+      entries.push({ key, state, config });
     }
-
-    // 2. Rate-limit cap.
-    if (state.calls.length >= config.maxCallsPerWindow) {
+    const state = entries.some((e) => e.state.state === "half-open")
+      ? "half-open"
+      : "closed";
+    // Reserve all applicable windows before the first await.
+    for (const e of entries) {
+      e.state.calls.push(now);
+      if (e.config.isDestructive) e.state.writes.push(now);
+    }
+    let accepted = false;
+    const shared: string[] = [];
+    try {
+      if (this.distributed) {
+        for (const { key, config } of entries) {
+          const limit = Math.min(
+            config.maxCallsPerWindow,
+            config.isDestructive ? config.maxWritesPerWindow : Infinity,
+          );
+          if (!Number.isFinite(limit)) continue;
+          const counter =
+            "ai-shield:circuit:" +
+            JSON.stringify([
+              key,
+              config.windowMs,
+              Math.floor(now / config.windowMs),
+            ]);
+          const total = Number(await this.store.incrbyfloat(counter, 1));
+          shared.push(counter);
+          await this.store.expire(
+            counter,
+            Math.ceil(config.windowMs / 1000) * 2,
+          );
+          if (!Number.isFinite(total) || total > limit)
+            return {
+              allowed: false,
+              state,
+              reason:
+                limit === config.maxCallsPerWindow
+                  ? "rate_limit"
+                  : "blast_radius_exceeded",
+            };
+        }
+      }
+      for (const config of new Set(entries.map((e) => e.config))) {
+        if (!config.isDestructive) continue;
+        const approved: unknown = await config.onDestructive({
+          tool: tool.name,
+          scope: config.scope,
+          context,
+        });
+        if (approved !== true)
+          return {
+            allowed: false,
+            state,
+            reason: "hitl_denied",
+            message:
+              typeof approved === "boolean"
+                ? `Human-in-the-loop denied ${tool.name}`
+                : "HITL hook returned non-boolean",
+          };
+      }
+      if (entries.some((e) => e.state.state === "open"))
+        return { allowed: false, state: "open", reason: "circuit_open" };
+      accepted = true;
+      return { allowed: true, state };
+    } catch (error) {
       return {
         allowed: false,
-        state: state.state,
-        reason: "rate_limit",
-        retryAfterMs: config.windowMs,
-        message: `Rate limit ${config.maxCallsPerWindow}/${config.windowMs}ms exceeded for ${tool.name}`,
+        state,
+        reason: "hitl_denied",
+        message: `HITL hook threw: ${String(error)}`,
       };
-    }
-
-    // 3. Blast-radius cap for destructive tools.
-    if (
-      config.isDestructive &&
-      state.writes.length >= config.maxWritesPerWindow
-    ) {
-      return {
-        allowed: false,
-        state: state.state,
-        reason: "blast_radius_exceeded",
-        retryAfterMs: config.windowMs,
-        message: `Blast-radius cap ${config.maxWritesPerWindow}/${config.windowMs}ms hit for ${tool.name}`,
-      };
-    }
-
-    // 4. HITL gate for destructive ops.
-    //
-    // Record the call/write OPTIMISTICALLY first, BEFORE awaiting the
-    // HITL hook. Two concurrent destructive calls otherwise both see
-    // `state.writes.length === 0` and both get past the blast-radius
-    // gate (Critic M3 round 1 — TOCTOU on shared mutable state).
-    //
-    // Round 2 Critic H-NEW-1: rolling back via `pop()` is unsafe under
-    // Node.js's cooperative scheduler — a concurrent push between our
-    // push and our pop can shift positions, so `pop()` removes the wrong
-    // entry. Capture the SENTINEL value we pushed and remove that exact
-    // entry on rollback. Two concurrent rollbacks of identical-now
-    // timestamps could theoretically still touch each other's entry,
-    // but at worst they remove a sibling rather than letting a counter
-    // run away — semantically equivalent for rate-limit purposes.
-    const callSentinel: number = now;
-    state.calls.push(callSentinel);
-    let writeSentinel: number | null = null;
-    if (config.isDestructive) {
-      writeSentinel = now;
-      state.writes.push(writeSentinel);
-    }
-    const rollbackOptimisticRecord = (): void => {
-      // Remove the LAST occurrence of the sentinel (the one we pushed)
-      // so concurrent rollbacks don't touch each other's entries.
-      const callIdx = state.calls.lastIndexOf(callSentinel);
-      if (callIdx >= 0) state.calls.splice(callIdx, 1);
-      if (writeSentinel !== null) {
-        const writeIdx = state.writes.lastIndexOf(writeSentinel);
-        if (writeIdx >= 0) state.writes.splice(writeIdx, 1);
-      }
-    };
-
-    if (config.isDestructive) {
-      let rawResult: unknown;
-      try {
-        rawResult = await Promise.resolve(
-          config.onDestructive({
-            tool: tool.name,
-            scope: config.scope,
-            context,
-          }),
+    } finally {
+      if (!accepted) {
+        for (const entry of entries) {
+          for (const window of [entry.state.calls, entry.state.writes]) {
+            const at = window.lastIndexOf(now);
+            if (at >= 0) window.splice(at, 1);
+          }
+        }
+        await Promise.allSettled(
+          shared.map((k) => this.store.incrbyfloat(k, -1)),
         );
-      } catch (err) {
-        rollbackOptimisticRecord();
-        return {
-          allowed: false,
-          state: state.state,
-          reason: "hitl_denied",
-          message: `HITL hook threw: ${(err as Error).message}`,
-        };
-      }
-      // Critic H3 — a hook that returns `undefined` (async function
-      // without explicit `return`) or any non-boolean value is the most
-      // common HITL footgun. Fail safe AND surface the programming
-      // error rather than silently coerce.
-      if (typeof rawResult !== "boolean") {
-        rollbackOptimisticRecord();
-        return {
-          allowed: false,
-          state: state.state,
-          reason: "hitl_denied",
-          message: `HITL hook for '${tool.name}' returned non-boolean (${typeof rawResult}); treating as denial`,
-        };
-      }
-      if (!rawResult) {
-        rollbackOptimisticRecord();
-        return {
-          allowed: false,
-          state: state.state,
-          reason: "hitl_denied",
-          message: `Human-in-the-loop denied ${tool.name}`,
-        };
       }
     }
-
-    return { allowed: true, state: state.state };
   }
 
   /** Record a successful tool invocation. Closes a half-open breaker. */
   recordSuccess(toolName: string, context: ScanContext = {}): void {
     const scope = scopeFor(context);
+    if (scope && this.configs.has(keyFor(toolName, "")))
+      this.recordSuccess(toolName);
     const key = keyFor(toolName, scope);
     const state = this.states.get(key);
     if (!state) return;
@@ -307,8 +301,11 @@ export class CircuitBreakerRegistry {
    */
   recordFailure(toolName: string, context: ScanContext = {}): void {
     const scope = scopeFor(context);
+    if (scope && this.configs.has(keyFor(toolName, "")))
+      this.recordFailure(toolName);
     const key = keyFor(toolName, scope);
-    const config = this.configs.get(key) ?? this.configs.get(keyFor(toolName, ""));
+    const config =
+      this.configs.get(key) ?? this.configs.get(keyFor(toolName, ""));
     if (!config) return;
     const state = this.getOrInitState(key);
     const now = Date.now();
@@ -325,6 +322,8 @@ export class CircuitBreakerRegistry {
   trip(toolName: string, scope?: string): void {
     const key = keyFor(toolName, scope ?? "");
     const state = this.getOrInitState(key);
+    if (!this.states.has(key))
+      throw new Error("Circuit capacity reached: all states protected");
     state.state = "open";
     state.openedAt = Date.now();
   }
@@ -335,7 +334,10 @@ export class CircuitBreakerRegistry {
   }
 
   /** Inspect current state — for dashboards / audit. */
-  inspect(toolName: string, scope?: string): {
+  inspect(
+    toolName: string,
+    scope?: string,
+  ): {
     state: CircuitState;
     callsInWindow: number;
     writesInWindow: number;
@@ -343,7 +345,8 @@ export class CircuitBreakerRegistry {
   } | null {
     const key = keyFor(toolName, scope ?? "");
     const state = this.states.get(key);
-    const config = this.configs.get(key) ?? this.configs.get(keyFor(toolName, ""));
+    const config =
+      this.configs.get(key) ?? this.configs.get(keyFor(toolName, ""));
     if (!state || !config) return null;
     const now = Date.now();
     prune(state, now, config.windowMs);
@@ -375,13 +378,33 @@ export class CircuitBreakerRegistry {
       this.states.set(key, state);
       return state;
     }
-    // True-LRU eviction: oldest key (head of Map) is dropped first.
-    // Combined with the touch-on-access above this gives correct LRU
-    // semantics and prevents key-explosion attacks from evicting
-    // long-lived legitimate breakers.
+    // Only closed, unprotected states may leave the working set.
     if (this.states.size >= this.maxKeys) {
-      const oldestKey = this.states.keys().next().value;
-      if (oldestKey) this.states.delete(oldestKey);
+      let evicted = false;
+      for (const [candidate, value] of this.states) {
+        if (value.state !== "closed") continue;
+        const cfg = this.configs.get(candidate);
+        if (cfg) {
+          prune(value, Date.now(), cfg.windowMs);
+          if (
+            value.failures.length ||
+            (Number.isFinite(cfg.maxCallsPerWindow) && value.calls.length) ||
+            (Number.isFinite(cfg.maxWritesPerWindow) && value.writes.length)
+          )
+            continue;
+        }
+        this.states.delete(candidate);
+        evicted = true;
+        break;
+      }
+      if (!evicted)
+        return {
+          state: "open",
+          openedAt: Infinity,
+          failures: [],
+          calls: [],
+          writes: [],
+        };
     }
     state = {
       state: "closed",
@@ -397,18 +420,11 @@ export class CircuitBreakerRegistry {
 
 // --- helpers ---
 
-// NUL byte cannot appear in valid tool names or agent/session IDs.
-// `keyFor` uses TWO NULs as the tool↔scope boundary; `makeBreakerScope`
-// uses ONE NUL between agentId and sessionId. Two-NUL boundary disambig-
-// uates tool name from scope payload even when the scope itself contains
-// a single NUL — Analyst A6 round 1 + Critic L-NEW-1 round 2.
-// Callers MUST go through `makeBreakerScope()` rather than handcraft
-// scope strings; passing a string that contains `\x00\x00` would alias
-// the boundary marker.
+// The external composite scope format is kept for compatibility.
 const KEY_SEP = "\x00";
 
 function keyFor(tool: string, scope?: string): string {
-  return `${tool}${KEY_SEP}${KEY_SEP}${scope ?? ""}`;
+  return JSON.stringify([tool, scope ?? ""]);
 }
 
 function scopeFor(context: ScanContext): string {
@@ -426,10 +442,7 @@ function scopeFor(context: ScanContext): string {
  * const snap = registry.inspect("delete_user", scope);
  * ```
  */
-export function makeBreakerScope(
-  agentId?: string,
-  sessionId?: string,
-): string {
+export function makeBreakerScope(agentId?: string, sessionId?: string): string {
   if (agentId && sessionId) {
     return `${agentId}${KEY_SEP}${sessionId}`;
   }
@@ -444,6 +457,12 @@ function prune(state: InternalState, now: number, windowMs: number): void {
 }
 
 function isLikelyDestructive(toolName: string): boolean {
-  const lc = toolName.toLowerCase();
-  return DESTRUCTIVE_DEFAULTS.some((prefix) => lc.startsWith(prefix));
+  const words = toolName
+    .normalize("NFKC")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_");
+  return DESTRUCTIVE_DEFAULTS.some((prefix) =>
+    `_${words}_`.includes("_" + prefix),
+  );
 }

@@ -183,7 +183,7 @@ describe("OutputScanner — config", () => {
   it("handles non-string input without throwing", async () => {
     // @ts-expect-error — deliberately wrong type
     const r = await scanOutput(undefined);
-    expect(r.safe).toBe(true);
+    expect(r.safe).toBe(false);
   });
 
   it("is reusable as an OutputScanner instance", async () => {

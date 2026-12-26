@@ -1,6 +1,6 @@
 {
   "name": "ai-shield-google-genai",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "MIT",
   "description": "AI Shield wrapper for the Google Gen AI SDK (@google/genai) — automatic input/output scanning",
   "author": "StudioMeyer <hello@studiomeyer.io>",
@@ -44,7 +44,7 @@
     "@google/genai": ">=2.0.0 <3.0.0"
   },
   "dependencies": {
-    "ai-shield-core": "0.7.0",
+    "ai-shield-core": "0.8.0",
     "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "devDependencies": {

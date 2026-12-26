@@ -235,7 +235,7 @@ describe("CircuitBreakerRegistry", () => {
       ).toBe(1);
       expect(reg.inspect("scoped_tool", "agent-a")!.callsInWindow).toBe(1);
       expect(reg.inspect("scoped_tool", "session-1")!.callsInWindow).toBe(1);
-      expect(reg.inspect("scoped_tool", "")!.callsInWindow).toBe(1);
+      expect(reg.inspect("scoped_tool", "")!.callsInWindow).toBe(4);
     });
   });
 

@@ -57,10 +57,10 @@ const scanner = new OnnxInjectionScanner({ session, tokenizer, threshold: 0.85 }
 
 ## Notes
 
-- The scanner degrades **gracefully** on inference errors — failure is logged
-  as a `content_policy` violation but does not block traffic. This avoids
-  taking down the whole chain when the model file is missing or the runtime
-  hits a hardware-specific edge case.
+- `onError` controls inference failures. The default `"warn"` reports a
+  `content_policy` violation. Select `"block"` to stop processing or
+  `"allow"` to proceed. Inputs exceeding the token window produce a
+  violation with `truncated: true` and at least a warning.
 - Use after the heuristic scanner. Most known attacks short-circuit on
   cheap regex; the ML pass catches paraphrases and obfuscations that slip
   through.

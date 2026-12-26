@@ -249,6 +249,7 @@ describe("ShieldedAnthropic streaming", () => {
       "claude-sonnet-4-6",
       20,
       8,
+      expect.objectContaining({ allowed: true }),
     );
   });
 

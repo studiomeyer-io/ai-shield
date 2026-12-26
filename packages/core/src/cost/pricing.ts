@@ -13,6 +13,11 @@ import type { ModelPricing } from "../types.js";
 // ============================================================
 
 export const MODEL_PRICING: Record<string, ModelPricing> = {
+  // Standard text rates in USD per million, using the higher long-context tier.
+  // https://cloud.google.com/model-garden/pricing
+  "gemini-2.5-flash": { inputPer1M: 0.3, outputPer1M: 2.5 },
+  "gemini-2.5-flash-lite": { inputPer1M: 0.1, outputPer1M: 0.4 },
+  "gemini-2.5-pro": { inputPer1M: 2.5, outputPer1M: 15 },
   // OpenAI
   "gpt-5.2": { inputPer1M: 2.5, outputPer1M: 10.0 },
   "gpt-5.1": { inputPer1M: 2.5, outputPer1M: 10.0 },
@@ -69,30 +74,40 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   haiku: { inputPer1M: 1.0, outputPer1M: 5.0, cachedInputPer1M: 0.1 },
 };
 
-/** Get pricing for a model, fallback to gpt-4o-mini rates */
-export function getModelPricing(model: string): ModelPricing {
-  // Try exact match
-  const exact = MODEL_PRICING[model];
-  if (exact) return exact;
+const models = Object.keys(MODEL_PRICING).sort((a, b) => b.length - a.length);
 
-  // Try prefix match (e.g., "gpt-4o-2024-08-06" → "gpt-4o")
-  for (const [key, pricing] of Object.entries(MODEL_PRICING)) {
-    if (model.startsWith(key)) return pricing;
-  }
-
-  // Fallback
-  return { inputPer1M: 0.15, outputPer1M: 0.6 };
+export function knownPrice(model: string): ModelPricing | undefined {
+  const name = model.replace(/^models\//, "");
+  const key = models.find(
+    (k) =>
+      name === k ||
+      (name.startsWith(k + "-") &&
+        /^(?:\d{4}-\d{2}-\d{2}|\d{8}|\d{3})$/.test(name.slice(k.length + 1))),
+  );
+  return key ? MODEL_PRICING[key] : undefined;
 }
 
-/** Estimate cost for a given number of tokens */
+// Conservative estimate for unlisted text models. Operators can override it.
+export function getModelPricing(model: string): ModelPricing {
+  return knownPrice(model) ?? { inputPer1M: 15, outputPer1M: 75 };
+}
+
 export function estimateCost(
   model: string,
   inputTokens: number,
   outputTokens: number,
+  pricing = getModelPricing(model),
 ): number {
-  const pricing = getModelPricing(model);
-  return (
-    (inputTokens / 1_000_000) * pricing.inputPer1M +
-    (outputTokens / 1_000_000) * pricing.outputPer1M
-  );
+  const { inputPer1M, outputPer1M } = pricing;
+  if (
+    ![inputTokens, outputTokens, inputPer1M, outputPer1M].every(
+      (n) => Number.isFinite(n) && n >= 0,
+    )
+  )
+    throw new RangeError("Invalid token count or price");
+  const amount =
+    (inputTokens / 1_000_000) * inputPer1M +
+    (outputTokens / 1_000_000) * outputPer1M;
+  if (!Number.isFinite(amount)) throw new RangeError("Invalid cost");
+  return amount;
 }

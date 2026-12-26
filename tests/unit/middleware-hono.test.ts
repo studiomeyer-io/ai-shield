@@ -154,13 +154,14 @@ describe("Hono shieldMiddleware", () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it("no JSON body → passes through", async () => {
+  it("no JSON body → returns 400", async () => {
     const mw = shieldMiddleware();
     const c = createMockHonoContext({ method: "POST" }); // no body → json() throws
     const next = vi.fn().mockResolvedValue(undefined);
 
-    await mw(c, next);
-    expect(next).toHaveBeenCalled();
+    const response = await mw(c, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(response?.status).toBe(400);
   });
 });
 

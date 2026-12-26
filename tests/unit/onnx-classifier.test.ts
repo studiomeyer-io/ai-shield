@@ -192,6 +192,29 @@ describe("OnnxInjectionScanner", () => {
       await expect(scanner.predict("x")).rejects.toThrow(/out of range/);
     });
 
+    it("reports incomplete coverage and honors the error policy", async () => {
+      const session = makeMockSession([5, -5]);
+      const tokenizer = makeMockTokenizer(32);
+      const short = new OnnxInjectionScanner({
+        session,
+        tokenizer,
+        maxLength: 3,
+      });
+      expect(await short.scan("sample text", {})).toMatchObject({
+        decision: "warn",
+        violations: [{ truncated: true }],
+      });
+      for (const onError of ["allow", "warn", "block"] as const) {
+        const broken = new OnnxInjectionScanner({
+          session,
+          tokenizer,
+          onError,
+          injectionClassIndex: 9,
+        });
+        expect((await broken.scan("text", {})).decision).toBe(onError);
+      }
+    });
+
     it("input longer than maxLength → tokens truncated head-only", async () => {
       let capturedIds: ArrayLike<number> | BigInt64Array | undefined;
       let capturedDims: readonly number[] | undefined;
@@ -507,7 +530,7 @@ describe("OnnxInjectionScanner", () => {
   // F. Graceful degradation on error
   // ============================================================
   describe("graceful degradation", () => {
-    it("session.run throws → scan returns allow + content_policy violation", async () => {
+    it("session.run throws → scan returns warn + content_policy violation", async () => {
       const session = makeMockSession([0, 0], {
         throwOnRun: new Error("ONNX runtime exploded"),
       });
@@ -516,7 +539,7 @@ describe("OnnxInjectionScanner", () => {
         tokenizer: makeMockTokenizer(),
       });
       const result = await scanner.scan("payload", ctx);
-      expect(result.decision).toBe("allow");
+      expect(result.decision).toBe("warn");
       expect(result.violations).toHaveLength(1);
       expect(result.violations[0]?.type).toBe("content_policy");
       expect(result.violations[0]?.scanner).toBe("onnx-classifier");

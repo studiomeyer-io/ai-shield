@@ -218,12 +218,9 @@ export class ShieldedGoogleGenAI {
     params: GenAIGenerateContentParams,
     contents: GenAIContent[],
   ): ScanContext {
-    if (this.config.contextFactory) {
-      return this.config.contextFactory(contents);
-    }
-
-    const context: ScanContext = {};
-    if (this.config.agentId) {
+    // A custom context can add authorization metadata. Always include SDK tools.
+    const context: ScanContext = { ...this.config.contextFactory?.(contents) };
+    if (!context.agentId && this.config.agentId) {
       context.agentId = this.config.agentId;
     }
 
@@ -287,6 +284,7 @@ export class ShieldedGoogleGenAI {
 
   /** Scan input and validate budget — shared between streaming and non-streaming */
   private async scanInput(params: GenAIGenerateContentParams): Promise<{
+    finish: FinishUsage;
     shieldInstance: AIShield;
     context: ScanContext;
     inputResult: ScanResult;
@@ -306,6 +304,7 @@ export class ShieldedGoogleGenAI {
     if (inputResult.decision !== "block" && toolContent) {
       const toolResult = await shieldInstance.scan(toolContent, {
         ...context,
+        tools: undefined,
         source: "tool-output",
       });
       inputResult = {
@@ -344,25 +343,26 @@ export class ShieldedGoogleGenAI {
     // --- Replace sanitized content if PII was masked ---
     let finalContents = contents;
     if (inputResult.sanitized !== userContent) {
-      finalContents = this.replaceUserContent(contents, inputResult.sanitized);
+      finalContents = this.replaceUserContent(contents, (text) =>
+        shieldInstance.redactPart(text),
+      );
     }
 
     // --- Cost pre-check (new SDK exposes the model per call) ---
-    if (this.config.agentId) {
-      const estimate = await shieldInstance.checkBudget(
-        this.config.agentId,
-        params.model,
-        userContent.length * 0.75, // rough token estimate
+    const { estimate, finish } = await shieldInstance.beginUsage(
+      context.agentId ?? this.config.agentId ?? "global",
+      params.model,
+      params,
+    );
+    if (!estimate.allowed) {
+      throw new ShieldBudgetError(
+        `Budget exceeded: $${estimate.currentSpend.toFixed(4)} / $${(estimate.currentSpend + estimate.remainingBudget).toFixed(4)}`,
+        estimate,
       );
-      if (!estimate.allowed) {
-        throw new ShieldBudgetError(
-          `Budget exceeded: $${estimate.currentSpend.toFixed(4)} / $${(estimate.currentSpend + estimate.remainingBudget).toFixed(4)}`,
-          estimate,
-        );
-      }
     }
 
     return {
+      finish,
       shieldInstance,
       context,
       inputResult,
@@ -385,30 +385,27 @@ export class ShieldedGoogleGenAI {
   async generateContent(
     params: GenAIGenerateContentParams,
   ): Promise<GenAIResponse & { _shield?: GenAIShieldMeta }> {
-    const { shieldInstance, context, inputResult, finalParams } =
+    const { shieldInstance, context, inputResult, finalParams, finish } =
       await this.scanInput(params);
 
     // --- Make the actual API call ---
     const response = await this.client.models.generateContent(finalParams);
 
-    // --- Record cost ---
-    if (this.config.agentId && response.usageMetadata) {
-      const usage = response.usageMetadata;
-      await shieldInstance.recordCost(
-        this.config.agentId,
-        params.model,
-        usage.promptTokenCount ?? 0,
-        usage.candidatesTokenCount ?? 0,
-      );
-    }
-
-    // --- Scan output ---
+    // Settle usage before output processing.
     // `.text` is an accessor in the new SDK (may be undefined when the
     // response has no text candidate — e.g. blocked or pure function call).
     const outputText = typeof response.text === "string" ? response.text : "";
+    await finish(
+      outputText,
+      response.usageMetadata?.promptTokenCount,
+      response.usageMetadata?.candidatesTokenCount,
+    );
     let outputResult: ScanResult | undefined;
     if (this.config.scanOutput && outputText) {
-      outputResult = await shieldInstance.scan(outputText, context);
+      outputResult = await shieldInstance.scan(outputText, {
+        ...context,
+        tools: undefined,
+      });
     }
     const outputScan = await this.runOutputScan(outputText, context);
 
@@ -424,7 +421,7 @@ export class ShieldedGoogleGenAI {
   async generateContentStream(
     params: GenAIGenerateContentParams,
   ): Promise<ShieldedGoogleGenAIStream> {
-    const { shieldInstance, context, inputResult, finalParams } =
+    const { shieldInstance, context, inputResult, finalParams, finish } =
       await this.scanInput(params);
 
     // --- Make streaming API call ---
@@ -437,26 +434,21 @@ export class ShieldedGoogleGenAI {
       context,
       scanOutput: this.config.scanOutput ?? false,
       outputScan: this.config.outputScan,
-      agentId: this.config.agentId,
-      model: params.model,
+      finish,
     });
   }
 
   /** Replace user content with sanitized version */
   private replaceUserContent(
     contents: GenAIContent[],
-    sanitized: string,
+    redact: (text: string) => string,
   ): GenAIContent[] {
-    let remaining = sanitized;
-
     return contents.map((content) => {
       if (content.role && content.role !== "user") return content;
 
       const newParts = (content.parts ?? []).map((part) => {
         if (typeof part.text === "string" && part.text) {
-          const replacement = remaining.substring(0, part.text.length);
-          remaining = remaining.substring(part.text.length + 1); // +1 for \n
-          return { ...part, text: replacement };
+          return { ...part, text: redact(part.text) };
         }
         return part;
       });
@@ -498,8 +490,7 @@ interface ShieldedStreamOptions {
   context: ScanContext;
   scanOutput: boolean;
   outputScan: boolean | OutputScanConfig | undefined;
-  agentId: string | undefined;
-  model: string;
+  finish: FinishUsage;
 }
 
 // ============================================================
@@ -522,8 +513,7 @@ export class ShieldedGoogleGenAIStream implements AsyncIterable<GenAIResponse> {
   private _context: ScanContext;
   private _scanOutput: boolean;
   private _outputScan: boolean | OutputScanConfig | undefined;
-  private _agentId: string | undefined;
-  private _model: string;
+  private readonly finish: FinishUsage;
 
   constructor(options: ShieldedStreamOptions) {
     this._stream = options.stream;
@@ -532,49 +522,44 @@ export class ShieldedGoogleGenAIStream implements AsyncIterable<GenAIResponse> {
     this._context = options.context;
     this._scanOutput = options.scanOutput;
     this._outputScan = options.outputScan;
-    this._agentId = options.agentId;
-    this._model = options.model;
+    this.finish = options.finish;
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<GenAIResponse> {
-    for await (const chunk of this._stream) {
-      // Accumulate text content (`.text` is a property in the new SDK)
-      if (typeof chunk.text === "string" && chunk.text) {
-        this._fullText += chunk.text;
+    try {
+      for await (const chunk of this._stream) {
+        // Accumulate text content (`.text` is a property in the new SDK)
+        if (typeof chunk.text === "string" && chunk.text) {
+          this._fullText += chunk.text;
+        }
+        // Capture usage metadata (the last chunk carrying it wins)
+        if (chunk.usageMetadata) {
+          this._usageMetadata = chunk.usageMetadata;
+        }
+
+        yield chunk;
       }
-      // Capture usage metadata (the last chunk carrying it wins)
-      if (chunk.usageMetadata) {
-        this._usageMetadata = chunk.usageMetadata;
-      }
-
-      yield chunk;
-    }
-
-    // --- Post-stream: record cost from captured usage metadata ---
-    if (this._agentId && this._usageMetadata) {
-      await this._shieldInstance.recordCost(
-        this._agentId,
-        this._model,
-        this._usageMetadata.promptTokenCount ?? 0,
-        this._usageMetadata.candidatesTokenCount ?? 0,
-      );
-    }
-
-    // --- Post-stream: scan output ---
-    if (this._scanOutput && this._fullText) {
-      this._outputResult = await this._shieldInstance.scan(
+    } finally {
+      await this.finish(
         this._fullText,
-        this._context,
+        this._usageMetadata?.promptTokenCount,
+        this._usageMetadata?.candidatesTokenCount,
       );
+    }
+
+    if (this._scanOutput && this._fullText) {
+      this._outputResult = await this._shieldInstance.scan(this._fullText, {
+        ...this._context,
+        tools: undefined,
+      });
     }
     if (this._outputScan && this._fullText) {
       const cfg = this._outputScan === true ? {} : this._outputScan;
       const mod = await import("ai-shield-core");
-      this._outputScanResult = await mod.scanOutput(
-        this._fullText,
-        cfg,
-        this._context,
-      );
+      this._outputScanResult = await mod.scanOutput(this._fullText, cfg, {
+        ...this._context,
+        tools: undefined,
+      });
     }
 
     this._done = true;
@@ -645,3 +630,5 @@ export class ShieldBudgetError extends Error {
     this.name = "ShieldBudgetError";
   }
 }
+
+type FinishUsage = Awaited<ReturnType<AIShield["beginUsage"]>>["finish"];

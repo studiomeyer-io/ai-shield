@@ -151,12 +151,11 @@ export class ShieldedOpenAI {
 
   /** Build scan context from messages */
   private buildContext(params: ChatCompletionParams): ScanContext {
-    if (this.config.contextFactory) {
-      return this.config.contextFactory(params.messages);
-    }
-
-    const context: ScanContext = {};
-    if (this.config.agentId) {
+    // A custom context can add authorization metadata. Always include SDK tools.
+    const context: ScanContext = {
+      ...this.config.contextFactory?.(params.messages),
+    };
+    if (!context.agentId && this.config.agentId) {
       context.agentId = this.config.agentId;
     }
 
@@ -204,6 +203,7 @@ export class ShieldedOpenAI {
 
   /** Scan input and validate budget — shared between streaming and non-streaming */
   private async scanInput(params: ChatCompletionParams): Promise<{
+    finish: FinishUsage;
     shieldInstance: AIShield;
     context: ScanContext;
     userContent: string;
@@ -223,6 +223,7 @@ export class ShieldedOpenAI {
     if (inputResult.decision !== "block" && toolContent) {
       const toolResult = await shieldInstance.scan(toolContent, {
         ...context,
+        tools: undefined,
         source: "tool-output",
       });
       inputResult = {
@@ -261,25 +262,32 @@ export class ShieldedOpenAI {
     // --- Replace sanitized content if PII was masked ---
     let finalParams = params;
     if (inputResult.sanitized !== userContent) {
-      finalParams = this.replaceUserContent(params, inputResult.sanitized);
+      finalParams = this.replaceUserContent(params, (text) =>
+        shieldInstance.redactPart(text),
+      );
     }
 
     // --- Cost pre-check ---
-    if (this.config.agentId) {
-      const estimate = await shieldInstance.checkBudget(
-        this.config.agentId,
-        params.model,
-        userContent.length * 0.75, // rough token estimate
+    const { estimate, finish } = await shieldInstance.beginUsage(
+      context.agentId ?? this.config.agentId ?? "global",
+      params.model,
+      params,
+    );
+    if (!estimate.allowed) {
+      throw new ShieldBudgetError(
+        `Budget exceeded: $${estimate.currentSpend.toFixed(4)} / $${(estimate.currentSpend + estimate.remainingBudget).toFixed(4)}`,
+        estimate,
       );
-      if (!estimate.allowed) {
-        throw new ShieldBudgetError(
-          `Budget exceeded: $${estimate.currentSpend.toFixed(4)} / $${(estimate.currentSpend + estimate.remainingBudget).toFixed(4)}`,
-          estimate,
-        );
-      }
     }
 
-    return { shieldInstance, context, userContent, inputResult, finalParams };
+    return {
+      finish,
+      shieldInstance,
+      context,
+      userContent,
+      inputResult,
+      finalParams,
+    };
   }
 
   /** Run the dedicated OutputScanner if `outputScan` is configured. */
@@ -305,7 +313,7 @@ export class ShieldedOpenAI {
       };
     }
   > {
-    const { shieldInstance, context, inputResult, finalParams } =
+    const { shieldInstance, context, inputResult, finalParams, finish } =
       await this.scanInput(params);
 
     // --- Make the actual API call ---
@@ -314,21 +322,19 @@ export class ShieldedOpenAI {
       stream: false,
     })) as ChatCompletion;
 
-    // --- Record cost ---
-    if (this.config.agentId && response.usage) {
-      await shieldInstance.recordCost(
-        this.config.agentId,
-        params.model,
-        response.usage.prompt_tokens,
-        response.usage.completion_tokens,
-      );
-    }
-
-    // --- Scan output ---
+    // Settle usage before output processing.
     const outputText = response.choices[0]?.message?.content ?? "";
+    await finish(
+      outputText,
+      response.usage?.prompt_tokens,
+      response.usage?.completion_tokens,
+    );
     let outputResult: ScanResult | undefined;
     if (this.config.scanOutput && outputText) {
-      outputResult = await shieldInstance.scan(outputText, context);
+      outputResult = await shieldInstance.scan(outputText, {
+        ...context,
+        tools: undefined,
+      });
     }
     const outputScan = await this.runOutputScan(outputText, context);
 
@@ -342,7 +348,7 @@ export class ShieldedOpenAI {
   async createChatCompletionStream<
     Params extends Omit<ChatCompletionParams, "stream">,
   >(params: Params): Promise<ShieldedChatStream> {
-    const { shieldInstance, context, inputResult, finalParams } =
+    const { shieldInstance, context, inputResult, finalParams, finish } =
       await this.scanInput(params);
 
     // --- Make streaming API call ---
@@ -357,8 +363,7 @@ export class ShieldedOpenAI {
       shieldInstance,
       context,
       this.config.scanOutput ?? false,
-      this.config.agentId,
-      finalParams.model,
+      finish,
       this.config.outputScan,
     );
   }
@@ -366,22 +371,19 @@ export class ShieldedOpenAI {
   /** Replace user message content with sanitized version */
   private replaceUserContent(
     params: ChatCompletionParams,
-    sanitized: string,
+    redact: (text: string) => string,
   ): ChatCompletionParams {
     const messages = params.messages.map((msg) => {
       if (msg.role !== "user") return msg;
 
       if (typeof msg.content === "string") {
-        return { ...msg, content: sanitized };
+        return { ...msg, content: redact(msg.content) };
       }
       // For multi-part content, replace text blocks
       if (Array.isArray(msg.content)) {
-        let remaining = sanitized;
         const newContent = msg.content.map((block) => {
           if (block.type === "text" && block.text) {
-            const replacement = remaining.substring(0, block.text.length);
-            remaining = remaining.substring(block.text.length + 1); // +1 for \n
-            return { ...block, text: replacement };
+            return { ...block, text: redact(block.text) };
           }
           return block;
         });
@@ -423,8 +425,7 @@ export class ShieldedChatStream implements AsyncIterable<ChatCompletionChunk> {
   private _context: ScanContext;
   private _scanOutput: boolean;
   private _outputScan: boolean | OutputScanConfig | undefined;
-  private _agentId: string | undefined;
-  private _model: string;
+  private readonly finish: FinishUsage;
   private _usage:
     { prompt_tokens: number; completion_tokens: number } | undefined;
 
@@ -434,8 +435,7 @@ export class ShieldedChatStream implements AsyncIterable<ChatCompletionChunk> {
     shieldInstance: AIShield,
     context: ScanContext,
     scanOutput: boolean,
-    agentId: string | undefined,
-    model: string,
+    finish: FinishUsage,
     outputScan?: boolean | OutputScanConfig,
   ) {
     this._stream = stream;
@@ -444,54 +444,49 @@ export class ShieldedChatStream implements AsyncIterable<ChatCompletionChunk> {
     this._context = context;
     this._scanOutput = scanOutput;
     this._outputScan = outputScan;
-    this._agentId = agentId;
-    this._model = model;
+    this.finish = finish;
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<ChatCompletionChunk> {
-    for await (const chunk of this._stream) {
-      // Accumulate text content
-      const content = chunk.choices[0]?.delta?.content;
-      if (content) {
-        this._fullText += content;
+    try {
+      for await (const chunk of this._stream) {
+        // Accumulate text content
+        const content = chunk.choices[0]?.delta?.content;
+        if (content) {
+          this._fullText += content;
+        }
+
+        // Capture usage if present (typically in the last chunk)
+        if (chunk.usage) {
+          this._usage = {
+            prompt_tokens: chunk.usage.prompt_tokens,
+            completion_tokens: chunk.usage.completion_tokens,
+          };
+        }
+
+        yield chunk;
       }
-
-      // Capture usage if present (typically in the last chunk)
-      if (chunk.usage) {
-        this._usage = {
-          prompt_tokens: chunk.usage.prompt_tokens,
-          completion_tokens: chunk.usage.completion_tokens,
-        };
-      }
-
-      yield chunk;
-    }
-
-    // --- Post-stream: record cost ---
-    if (this._agentId && this._usage) {
-      await this._shieldInstance.recordCost(
-        this._agentId,
-        this._model,
-        this._usage.prompt_tokens,
-        this._usage.completion_tokens,
-      );
-    }
-
-    // --- Post-stream: scan output ---
-    if (this._scanOutput && this._fullText) {
-      this._outputResult = await this._shieldInstance.scan(
+    } finally {
+      await this.finish(
         this._fullText,
-        this._context,
+        this._usage?.prompt_tokens,
+        this._usage?.completion_tokens,
       );
+    }
+
+    if (this._scanOutput && this._fullText) {
+      this._outputResult = await this._shieldInstance.scan(this._fullText, {
+        ...this._context,
+        tools: undefined,
+      });
     }
     if (this._outputScan && this._fullText) {
       const cfg = this._outputScan === true ? {} : this._outputScan;
       const mod = await import("ai-shield-core");
-      this._outputScanResult = await mod.scanOutput(
-        this._fullText,
-        cfg,
-        this._context,
-      );
+      this._outputScanResult = await mod.scanOutput(this._fullText, cfg, {
+        ...this._context,
+        tools: undefined,
+      });
     }
 
     this._done = true;
@@ -561,3 +556,5 @@ export class ShieldBudgetError extends Error {
     this.name = "ShieldBudgetError";
   }
 }
+
+type FinishUsage = Awaited<ReturnType<AIShield["beginUsage"]>>["finish"];
