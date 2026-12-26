@@ -194,3 +194,97 @@ describe("OutputScanner — config", () => {
     expect(b.safe).toBe(false);
   });
 });
+
+describe("OutputScanner — remote resource destinations", () => {
+  const remote = async (text: string, hosts?: string[]) =>
+    (
+      await scanOutput(text, { pii: false, allowedResourceHosts: hosts })
+    ).violations.some((v) => v.detail?.includes("OUTI-MDEXF"));
+
+  it("reads a destination the way a renderer resolves it", async () => {
+    const spellings = [
+      // A URL parser reads a backslash as a slash and needs no slashes
+      // after an explicit scheme.
+      '<img src="https:\\\\evil.example/p.png">',
+      '<img src="https:/\\evil.example/p.png">',
+      '<img src="\\\\evil.example/p.png">',
+      '<img src="http:evil.example/p.png">',
+      // Character references are decoded before the URL is resolved.
+      '<img src="https&#58;//evil.example/p.png">',
+      '<img src="https&#x3A;&#x2f;&#X2F;evil.example/p.png">',
+      '<img src="https&#0000000058;//evil.example/p.png">',
+      '<img src="https&colon;&sol;&sol;evil.example/p.png">',
+      "<img src=ht&Tab;tps://evil.example/p.png>",
+      // Tabs, line breaks and leading controls are dropped.
+      '<img src="ht\ttps:/\n/evil.example/p.png">',
+      '<img src=" \u0001 https://evil.example/p.png">',
+      // Markdown removes a backslash before punctuation.
+      "![x](https\\://evil.example/p.png)",
+      "![x](\\/\\/evil.example/p.png)",
+      "![x](https&#58;//evil.example/p.png)",
+      "[x]: https:\\\\evil.example/p.png",
+      '@import"//evil.example/a.css";',
+    ];
+    for (const text of spellings) expect(await remote(text), text).toBe(true);
+  });
+
+  it("is not misled by padding inside a destination", async () => {
+    const tabs = "&#9;".repeat(5000);
+    expect(await remote(`<img src="h${tabs}ttps://evil.example/p.png">`)).toBe(
+      true,
+    );
+    expect(
+      await remote(`<img src="${" ".repeat(5000)}//evil.example/p.png">`),
+    ).toBe(true);
+  });
+
+  it("compares the host the renderer will contact", async () => {
+    const hosts = ["cdn.example.com"];
+    const inside = [
+      '<img src="https://cdn.example.com/p.png">',
+      '<img src="https:\\\\cdn.example.com\\p.png">',
+      '<img src="https&#58;//cdn.example.com/p.png">',
+      "![x](https://cdn.example.com/a\\_b.png)",
+    ];
+    for (const text of inside)
+      expect(await remote(text, hosts), text).toBe(false);
+
+    const outside = [
+      '<img src="https:\\\\evil.example/p.png">',
+      '<img src="https://cdn.example.com&#64;evil.example/p.png">',
+      '<img src="https://cdn.example.com&#46;evil.example/p.png">',
+      "![x](https://cdn.example.com\\.evil.example/p.png)",
+      "![x](https://cdn.example.com\\@evil.example/p.png)",
+      // Cyrillic "а": a different host once the browser resolves it.
+      '<img src="https://cdn.ex\u0430mple.com/p.png">',
+    ];
+    for (const text of outside)
+      expect(await remote(text, hosts), text).toBe(true);
+
+    // Slashes that push the host to any read limit must not cut it short.
+    for (const slashes of [100, 491, 2000]) {
+      const text = `<img src="https:${"/".repeat(slashes)}cdn.example.com.evil.example/p.png">`;
+      expect(await remote(text, hosts), `${slashes} slashes`).toBe(true);
+    }
+  });
+
+  it("leaves local destinations and prose alone", async () => {
+    const local = [
+      '<img src="/assets/logo.png">',
+      '<img src="assets\\logo.png">',
+      '<img src="httpsfoo.png">',
+      "![x](./chart.png)",
+      "[docs](/docs/setup#install)",
+      '<a href="mailto:team@example.com">mail</a>',
+      "Visit https://example.com/docs for details.",
+      "A colon can be written &#58; and Windows paths use \\\\ twice.",
+    ];
+    for (const text of local) expect(await remote(text), text).toBe(false);
+  });
+
+  it("scans a long whitespace run after @import in linear time", async () => {
+    const started = performance.now();
+    await scanOutput("@import" + " ".repeat(200_000) + "x", { pii: false });
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
