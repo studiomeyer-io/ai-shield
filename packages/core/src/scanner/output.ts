@@ -242,7 +242,11 @@ export class OutputScanner {
     if (checks.injection !== false) {
       checksRun.push("injection");
       const allowedSinks = this.config.sinks;
-      if ((!allowedSinks || allowedSinks.includes("html")) && hasExternalResource(fullDetect, this.config.allowedResourceHosts)) {
+      // The raw text carries the host a browser resolves. The normalized
+      // text exposes a destination hidden behind invisible characters.
+      const hosts = this.config.allowedResourceHosts;
+      if ((!allowedSinks || allowedSinks.includes("html")) &&
+          (hasExternalResource(output, hosts) || (fullDetect !== output && hasExternalResource(fullDetect, hosts)))) {
         violations.push({ type: "output_injection", scanner: "output", score: 0.85, threshold: 0.5,
           message: "Remote resource outside allowed hosts", detail: "Rule OUTI-MDEXF (sink=html)" });
         bump("block");
@@ -390,18 +394,100 @@ function globalCopy(re: RegExp): RegExp {
   return new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g");
 }
 
-// Inspect destinations, including Markdown definitions and HTML/CSS references.
-// Plain prose containing a URL does not itself fetch a resource.
+// Markers in front of a destination that a renderer may load without a click:
+// Markdown targets and definitions, HTML resource attributes, CSS url() and
+// @import. Plain prose containing a URL does not itself fetch a resource.
+// The destination is read by `readDestination`, never by this expression, so
+// whitespace after a marker is consumed once and scanning stays linear.
+const DESTINATION_MARKER =
+  /(?:\]\s*[(:]|\b(?:src|srcset|href|poster|action|background|data|url)\s*=|\burl\s*\(|@import)\s*/gi;
+const CHARACTER_REFERENCE =
+  /&(?:#(?:(\d+)|[xX]([\da-fA-F]+));?|(colon|sol|bsol|Tab|NewLine);)/y;
+const NAMED_REFERENCE: Record<string, string> = {
+  colon: ":",
+  sol: "/",
+  bsol: "\\",
+  Tab: "\t",
+  NewLine: "\n",
+};
+const MARKDOWN_ESCAPABLE = /[!-/:-@[-`{-~]/;
+const REMOTE_DESTINATION = /^(?:https?:|\/\/)/i;
+const AUTHORITY_LIMIT = 512;
+
+/**
+ * Read up to `limit` characters of the destination at `at` the way a renderer
+ * resolves it. Character references are decoded. Tabs, line breaks and leading
+ * controls are dropped, as a URL parser drops them, however many there are. A
+ * backslash counts as a slash. With `escapes`, a backslash before punctuation
+ * is a Markdown escape instead.
+ */
+function readDestination(
+  text: string,
+  at: number,
+  limit: number,
+  escapes: boolean,
+): string {
+  const open = text[at];
+  const close =
+    open === '"' || open === "'" ? open : open === "<" ? ">" : undefined;
+  let destination = "";
+  let index = close ? at + 1 : at;
+  while (index < text.length && destination.length < limit) {
+    let character = text[index++]!;
+    if (close ? character === close : /[\s"'<>)]/.test(character)) break;
+    if (character === "&") {
+      CHARACTER_REFERENCE.lastIndex = index - 1;
+      const reference = CHARACTER_REFERENCE.exec(text);
+      if (reference) {
+        index = CHARACTER_REFERENCE.lastIndex;
+        const point = reference[1]
+          ? Number(reference[1])
+          : Number.parseInt(reference[2] ?? "", 16);
+        character = reference[3]
+          ? NAMED_REFERENCE[reference[3]]!
+          : point > 0 && point <= 0x10ffff && (point < 0xd800 || point > 0xdfff)
+            ? String.fromCodePoint(point)
+            : "\uFFFD";
+      }
+    } else if (
+      escapes &&
+      character === "\\" &&
+      MARKDOWN_ESCAPABLE.test(text[index] ?? "")
+    ) {
+      character = text[index++]!;
+    }
+    if (
+      character === "\t" ||
+      character === "\n" ||
+      character === "\r" ||
+      (!destination && character <= " ")
+    ) {
+      continue;
+    }
+    destination += character === "\\" ? "/" : character;
+  }
+  return destination;
+}
+
 function hasExternalResource(text: string, hosts: readonly string[] = []): boolean {
-  const destinations = /(?:\]\s*\(|\]\s*:|\b(?:src|srcset|href|poster|action|background|data|url)\s*=|\burl\s*\(|@import\s+)\s*(?:["'<]\s*)?((?:https?:)?\/\/[^\s"'<>)]*)/gi;
   if (/<meta\b[^>]{0,2048}?\bhttp-equiv\s*=\s*["']?refresh\b/i.test(text)) return true;
   const allowed = new Set(hosts.map(host => host.toLowerCase()));
-  for (const match of text.matchAll(destinations)) {
-    if (!allowed.size) return true;
-    try {
-      const destination = new URL(match[1]!, "https://example.invalid");
-      if (destination.username || destination.password || !allowed.has(destination.hostname)) return true;
-    } catch { return true; }
+  for (const marker of text.matchAll(DESTINATION_MARKER)) {
+    const at = marker.index + marker[0].length;
+    // Raw HTML takes the backslash literally and Markdown may treat it as an
+    // escape. A destination must stay local or allowed in both readings.
+    for (const escapes of [false, true]) {
+      if (!REMOTE_DESTINATION.test(readDestination(text, at, 6, escapes))) continue;
+      if (!allowed.size) return true;
+      const destination = readDestination(text, at, AUTHORITY_LIMIT, escapes);
+      const found = /^(?:https?:)?\/*([^/?#]*)/i.exec(destination)!;
+      // A host cut off at the limit is not the host the renderer contacts.
+      if (found[0].length === destination.length && destination.length >= AUTHORITY_LIMIT) return true;
+      try {
+        const url = new URL(`https://${found[1]}`);
+        if (url.username || url.password || !allowed.has(url.hostname)) return true;
+      } catch { return true; }
+    }
   }
   return false;
 }
