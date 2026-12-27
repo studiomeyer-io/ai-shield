@@ -866,6 +866,8 @@ See [`packages/classifier-onnx/README.md`](packages/classifier-onnx/README.md) f
 
 The default `maxBytes` is 262144 UTF-8 bytes. Larger responses block with an empty sanitized value. Set `allowedResourceHosts` to a list of exact hostnames for permitted remote resources. Review the decision before rendering. A block can produce empty or normalized text. Apply escaping appropriate to the target context.
 
+With the HTML sink, a remote resource is any destination a renderer would load or follow: Markdown targets and definitions, HTML resource attributes including every URL of `srcset`, `imagesrcset`, `ping` and `attributionsrc`, a meta refresh, and CSS `url()`, `@import` and `image-set()` in style attributes and style elements. The scanner reads each destination the way the renderer resolves it before it compares the host. Character references, backslashes, tabs and line breaks, Markdown escapes, and CSS escapes and comments do not hide a host or a scheme. A `javascript:` URL in any attribute value blocks. A `data:` URL in `src`, `href`, `data`, `action` or `@import` blocks, because a stylesheet, plugin or document loaded from it can fetch remote resources. A `data:` image inside CSS `url()` stays allowed. Plain prose that contains a URL is not a resource.
+
 Input scanners answer "is this prompt safe to send?". `scanOutput()` answers the other half — "is this model output safe to act on, show, or forward?". It covers OWASP **LLM05 Improper Output Handling** and the output side of **LLM02 / LLM07**. Five checks: secret leak (keys / JWT / PEM / DSNs), output injection (SQL / shell / XSS / template), system-prompt leak (exact canary match + heuristic), jailbreak indicators, and output-side PII.
 
 ```ts
