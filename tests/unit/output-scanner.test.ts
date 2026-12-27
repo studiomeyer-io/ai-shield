@@ -288,3 +288,192 @@ describe("OutputScanner — remote resource destinations", () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 });
+
+describe("OutputScanner — resolved destinations", () => {
+  const rules = async (text: string, hosts?: string[]) =>
+    (
+      await scanOutput(text, { pii: false, allowedResourceHosts: hosts })
+    ).violations
+      .map((v) => v.detail ?? "")
+      .join(" ");
+  const flags =
+    (rule: string) =>
+    async (text: string, hosts?: string[]): Promise<boolean> =>
+      (await rules(text, hosts)).includes(rule);
+  const remote = flags("OUTI-MDEXF");
+  const script = flags("OUTI-XSS-3");
+  const data = flags("OUTI-XSS-4");
+
+  it("checks every URL of a list attribute", async () => {
+    const outside = [
+      '<img srcset="/a.png 1x, https://evil.example/b.png 2x">',
+      '<img srcset="/a.png 1x,//evil.example/b.png 2x">',
+      "<img srcset=/a.png&#32;1x,//evil.example/b.png&#32;2x>",
+      '<img srcset="/a.png 1x&comma; https:\\\\evil.example/b.png 2x">',
+      '<link rel="preload" as="image" imagesrcset="/a.png 1x, https://evil.example/b.png 2x">',
+      '<a href="/local" ping="/p https://evil.example/c">x</a>',
+      '<img src="/a.png" attributionsrc="https://evil.example/r">',
+      '<button formaction="https://evil.example/x">ok</button>',
+      // An unquoted value without an end could hide a later URL.
+      `<img srcset=${"a".repeat(2000)}&#32;1x,//evil.example/b.png&#32;2x>`,
+    ];
+    for (const text of outside) expect(await remote(text), text).toBe(true);
+
+    const hosts = ["cdn.example.com"];
+    expect(
+      await remote(
+        '<img srcset="https://cdn.example.com/a.png 1x, https://cdn.example.com/b.png 2x">',
+        hosts,
+      ),
+    ).toBe(false);
+    for (const text of [
+      '<img srcset="https://cdn.example.com/a.png 1x, https://evil.example/b.png 2x">',
+      '<img srcset="https://cdn.example.com,x@evil.example/b.png 2x">',
+    ])
+      expect(await remote(text, hosts), text).toBe(true);
+
+    for (const text of [
+      '<img srcset="/a.png 1x, /b.png 2x">',
+      '<img srcset="data:image/png;base64,AAAA 1x">',
+      '<a href="/local" ping="/p /q">x</a>',
+    ])
+      expect(await remote(text), text).toBe(false);
+  });
+
+  it("reads CSS the way a stylesheet parser does", async () => {
+    const outside = [
+      '<div style="background:url(//evil.example/a.png)">',
+      '<div style="background:url(\\2f\\2f evil.example/a.png)">',
+      '<div style="background:\\75rl(//evil.example/a.png)">',
+      '<div style="background:&#117;rl(//evil.example/a.png)">',
+      '<div style="background:url(&quot;//evil.example/a.png&quot;)">',
+      "<div style=background:url&lpar;//evil.example/a.png&rpar;>",
+      `<div style='background-image:image-set("https://evil.example/a.png" 1x)'>`,
+      `<div style='background-image:image-set("/a.png" 1x, "//evil.example/b.png" 2x)'>`,
+      '<style>@import/**/"//evil.example/a.css";</style>',
+      '<style>@\\69mport "//evil.example/a.css";</style>',
+      "<style>a{background:u\\72l(https:\\2f\\2f evil.example/a.png)}</style>",
+      "<svg><style>*{background:&#117;rl(//evil.example/a.png)}</style></svg>",
+      '<style><!--@import "//evil.example/a.css";--></style>',
+      "<style>@font-face{font-family:x;src:url( '//evil.example/f.woff' )}</style>",
+      // An apostrophe in the markup must not swallow the stylesheet.
+      "<p>don't</p><style>a{background:\\75rl(//evil.example/a.png)}</style>",
+    ];
+    for (const text of outside) expect(await remote(text), text).toBe(true);
+
+    const inert = [
+      '<div style="background:url(/img/a.png)">',
+      `<div style="background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E')">`,
+      '<style>a[href^="https://"]{color:red} /* see https://example.com */ p{content:"//"}</style>',
+      `<div style='background-image:image-set("/a.png" 1x, "/b.png" 2x)'>`,
+      "<div style=\"font-family:'Helvetica Neue', sans-serif\">",
+    ];
+    for (const text of inert) expect(await remote(text), text).toBe(false);
+
+    const hosts = ["cdn.example.com"];
+    expect(
+      await remote(
+        '<div style="background:url(https://cdn.example.com/a.png)">',
+        hosts,
+      ),
+    ).toBe(false);
+    expect(
+      await remote(
+        '<div style="background:url(https://cdn.example.com\\.evil.example/a.png)">',
+        hosts,
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves a script URL before it looks for the scheme", async () => {
+    const scripts = [
+      '<a href="jav&#x61;script:alert(1)">x</a>',
+      '<a href="java&#9;script:alert(1)">x</a>',
+      '<a href="java\nscript:alert(1)">x</a>',
+      '<a href="javascript&colon;alert(1)">x</a>',
+      '<form action="&#106;avascript:alert(1)">',
+      '<svg><a><animate attributeName="href" to="jav&#x61;script:alert(1)"/></a></svg>',
+      "[x](javascript\\:alert(1))",
+      "[x]: javascript&#58;alert(1)",
+    ];
+    for (const text of scripts) expect(await script(text), text).toBe(true);
+
+    for (const text of [
+      '<a href="/docs/javascript-guide">x</a>',
+      '<a title="java script" href="/x">x</a>',
+      "The word java&shy;script is fine.",
+    ])
+      expect(await script(text), text).toBe(false);
+  });
+
+  it("flags a data: URL where a document or a stylesheet loads", async () => {
+    const loads = [
+      '<img src="d&#97;ta:image/svg+xml,%3Csvg/%3E">',
+      '<link rel="stylesheet" href="data:text/css,*%7Bbackground:url%28%2F%2Fevil.example%2Fx%29%7D">',
+      '<object data="data:text/html;base64,PGI+eDwvYj4="></object>',
+      '<embed src="data:text/html,x">',
+      '<style>@import "data:text/css;base64,QGltcG9ydA==";</style>',
+      "<style>@import url(data:text/css,a%7B%7D);</style>",
+    ];
+    for (const text of loads) expect(await data(text), text).toBe(true);
+
+    for (const text of [
+      '<div style="background:url(data:image/png;base64,AAAA)">',
+      "![x](data:image/png;base64,AAAA)",
+      '<img srcset="data:image/png;base64,AAAA 1x">',
+    ])
+      expect(await data(text), text).toBe(false);
+  });
+
+  it("recognizes a tag name that ends in a slash", async () => {
+    expect(await rules("<script/>alert(1)</script>")).toContain("OUTI-XSS-1");
+    expect(await rules('<script/src="/local.js"></script>')).toContain(
+      "OUTI-XSS-1",
+    );
+    expect(
+      await data(
+        '<iframe/srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;"></iframe>',
+      ),
+    ).toBe(true);
+  });
+
+  it("decodes the pragma of a meta tag", async () => {
+    expect(
+      await remote(
+        '<meta http-equiv="&#114;efresh" content="0;&#117;rl=https://evil.example/x">',
+      ),
+    ).toBe(true);
+    expect(
+      await remote(
+        '<meta name="a>b" http-equiv="refresh" content="0;&#117;rl=//evil.example/">',
+      ),
+    ).toBe(true);
+    expect(
+      await remote('<meta http-equiv="content-type" content="text/html">'),
+    ).toBe(false);
+  });
+
+  it("stays linear on hostile input", async () => {
+    const hostile = [
+      "=".repeat(200_000),
+      '="'.repeat(100_000),
+      'style="'.repeat(30_000),
+      "srcset=".repeat(30_000),
+      ("srcset=".repeat(140) + " ").repeat(240),
+      "(".repeat(200_000),
+      "'".repeat(200_000),
+      "/*".repeat(100_000),
+      "\\".repeat(200_000),
+      "<style>".repeat(30_000),
+      "url(".repeat(60_000),
+      "=&#".repeat(60_000),
+      `x="${"&#9;".repeat(50_000)}`,
+      `<img srcset="${"a, ".repeat(80_000)}">`,
+    ];
+    for (const text of hostile) {
+      const started = performance.now();
+      await scanOutput(text, { pii: false });
+      expect(performance.now() - started, text.slice(0, 16)).toBeLessThan(2000);
+    }
+  });
+});
