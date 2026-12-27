@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `scanOutput` resolves a resource destination the way a renderer does before it compares hosts. Character references, backslashes, embedded tabs and line breaks, Markdown escapes and a scheme without slashes no longer hide a remote host. Allowed hosts are also compared as written, before lookalike folding. A backslash network path such as `\\host\share` now counts as remote.
 - The destination check runs in linear time. A long whitespace run after `@import` used to take time quadratic in its length.
+- `scanOutput` checks every URL of `srcset`, `imagesrcset`, `ping` and `attributionsrc`, and treats `formaction` like `action`.
+- Style attributes and style elements are read the way a CSS parser reads them. Escapes, comments, `@import` strings and `image-set()` strings are resolved before the host is compared. A `data:` image inside `url()` stays allowed.
+- A `javascript:` URL is recognized in any attribute value after its character references, tabs, line breaks and Markdown escapes are resolved (rule `OUTI-XSS-3`).
+- A `data:` URL in `src`, `href`, `data`, `action` or `@import` is reported under `OUTI-XSS-4`, because a stylesheet, plugin or document loaded from it can fetch remote resources. This includes script snippets that assign a `data:` URL to `.href` or `.src`.
+- `<script/...>` and `<iframe/...>` are recognized when the tag name ends in a slash. A meta refresh is recognized when its pragma is written with character references.
 
 ## [0.8.0] - 2026-12-26
 
