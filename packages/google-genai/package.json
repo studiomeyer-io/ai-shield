@@ -45,7 +45,7 @@
   },
   "dependencies": {
     "ai-shield-core": "0.8.0",
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@modelcontextprotocol/sdk": "^1.32.3"
   },
   "devDependencies": {
     "@google/genai": "^2.31.0",
