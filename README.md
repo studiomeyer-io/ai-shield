@@ -144,14 +144,14 @@ The eight packages in this release use the same version. Pin the adapter and cor
 
 | Package | Version | Description |
 |---|---|---|
-| `ai-shield-core` | `0.8.0` | Scanner chain, PII, injection detection, tool policy, cost tracking, audit |
-| `ai-shield-classifier-onnx` | `0.8.0` | Optional ONNX classifier adapter |
-| `ai-shield-openai` | `0.8.0` | Drop-in wrapper for OpenAI SDK |
-| `ai-shield-anthropic` | `0.8.0` | Drop-in wrapper for Anthropic SDK |
-| `ai-shield-gemini` | `0.8.0` | Drop-in wrapper for Google Gemini SDK (deprecated `@google/generative-ai`) |
-| `ai-shield-google-genai` | `0.8.0` | Drop-in wrapper for the new unified Google Gen AI SDK (`@google/genai`) |
-| `ai-shield-ai-sdk` | `0.8.0` | Middleware for the Vercel AI SDK (`wrapLanguageModel`) |
-| `ai-shield-middleware` | `0.8.0` | Express and Hono middleware |
+| `ai-shield-core` | `0.8.1` | Scanner chain, PII, injection detection, tool policy, cost tracking, audit |
+| `ai-shield-classifier-onnx` | `0.8.1` | Optional ONNX classifier adapter |
+| `ai-shield-openai` | `0.8.1` | Drop-in wrapper for OpenAI SDK |
+| `ai-shield-anthropic` | `0.8.1` | Drop-in wrapper for Anthropic SDK |
+| `ai-shield-gemini` | `0.8.1` | Drop-in wrapper for Google Gemini SDK (deprecated `@google/generative-ai`) |
+| `ai-shield-google-genai` | `0.8.1` | Drop-in wrapper for the new unified Google Gen AI SDK (`@google/genai`) |
+| `ai-shield-ai-sdk` | `0.8.1` | Middleware for the Vercel AI SDK (`wrapLanguageModel`) |
+| `ai-shield-middleware` | `0.8.1` | Express and Hono middleware |
 
 ---
 
@@ -326,7 +326,7 @@ console.log(stream.shieldResult);  // { input, output }
 
 ### Level 2f: Vercel AI SDK (middleware)
 
-Install `ai-shield-ai-sdk@0.8.0` with the `ai` 7 peer. Node.js 22 or newer is required.
+Install `ai-shield-ai-sdk@0.8.1` with the `ai` 7 peer. Node.js 22 or newer is required.
 
 Requires Node.js 22 or newer, matching the AI 7/provider 4 engine floor. The adapter declares @types/json-schema for its public provider declarations; consumers do not need a manual type-dependency repair. Works with AI SDK providers via `wrapLanguageModel` (`ai` >= 7, <8). The input
 scan runs in `transformParams` BEFORE the provider is called — a `block`
@@ -363,7 +363,7 @@ const model = shieldModel(openai("gpt-4o"), { outputScan: true });
 
 ### Level 2g: Google Gen AI Wrapper (new `@google/genai` SDK)
 
-Install `ai-shield-google-genai@0.8.0` with the `@google/genai` 2 peer.
+Install `ai-shield-google-genai@0.8.1` with the `@google/genai` 2 peer.
 
 For the new unified Google Gen AI SDK (`@google/genai` — Gemini Developer API
 and Vertex AI, supersedes the deprecated `@google/generative-ai` covered by
@@ -1431,7 +1431,7 @@ npm run test:new-sdk-peers       # AI SDK and Google Gen AI on Node 22
 npm run test:new-sdk-peers -- google-genai # GenAI-only gate on Node 20
 ```
 
-Version 0.8.0 includes 1,638 tests across 64 files. With the default policy the 358-case ingestion suite detected all 12 attack examples. Four of 164 benign examples warned and none blocked. Keep the underlying evidence untrusted, including low-severity examples. See the [migration notes](CHANGELOG.md) for the opt-in reporting policy.
+Version 0.8.1 includes 1,650 tests across 64 files. With the default policy the 358-case ingestion suite detected all 12 attack examples. Four of 164 benign examples warned and none blocked. Keep the underlying evidence untrusted, including low-severity examples. See the [migration notes](CHANGELOG.md) for the opt-in reporting policy.
 
 Version 0.6.0 passed 1,557 tests across 61 files. The [release notes](https://github.com/studiomeyer-io/ai-shield/releases/tag/v0.6.0) include migration guidance and a category breakdown for 358 ingestion fixtures.
 
