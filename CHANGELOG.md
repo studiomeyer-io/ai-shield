@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.1] - 2026-12-31
+
+All eight packages are at 0.8.1 and the adapters pin Core 0.8.1. Upgrade them together. This release changes `scanOutput` only. It reports some output that 0.8.0 allowed, so check output decisions on representative content before rollout.
 
 - `scanOutput` resolves a resource destination the way a renderer does before it compares hosts. Character references, backslashes, embedded tabs and line breaks, Markdown escapes and a scheme without slashes no longer hide a remote host. Allowed hosts are also compared as written, before lookalike folding. A backslash network path such as `\\host\share` now counts as remote.
 - The destination check runs in linear time. A long whitespace run after `@import` used to take time quadratic in its length.
